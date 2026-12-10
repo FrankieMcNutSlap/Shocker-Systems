@@ -174,3 +174,8 @@ details.table-view summary { cursor: pointer; color: var(--text-secondary); font
   .layout { padding: 10px; }
   .evalbar { width: 14px; }
 }
+
+.rating-change { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 10px 0 4px; }
+.rating-change b { font-size: 18px; }
+.delta { font-weight: 700; font-size: 13px; }
+.delta.up { color: var(--good); } .delta.down { color: var(--serious); }

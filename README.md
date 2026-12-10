@@ -60,6 +60,23 @@ The **Habits** tab shows all of this: charts of where you lose accuracy, your mo
 
 The engine is written from scratch in JavaScript and runs in Web Workers. It uses iterative-deepening PVS alpha-beta with a transposition table, quiescence search, null-move pruning, late-move reductions, killer and history move ordering, and a tapered evaluation (material, piece-square tables, mobility, pawn structure, passed pawns, king shelter, endgame mop-up). It searches roughly 1 million positions per second, reaching about 12–14 ply in the middlegame at the top level.
 
+### Adaptive difficulty (default)
+
+By default the bot starts at roughly **1500** and adjusts after every game:
+
+| Your game | Bot level change |
+|---|---|
+| Win | **+20 to +50**, depending on your accuracy; +10 more on a win streak |
+| Draw | about **+0 to +20** |
+| Loss, but you played accurately (≥85%) | no change |
+| Loss | **−10 to −35**, depending on how badly it went |
+
+Wins and draws where you used hints or takebacks count for half. As the level rises, the bot searches deeper, makes fewer careless human-like moves, and uses more of what it knows about you. Habit exploitation turns on around 1200, style adaptation around 1800, and full exploitation around 2400; the range is 600–2800. The bot's rating and an Elo-style estimate of *your* rating are shown after each game, with a progress chart on the Habits page. Settings has a button to reset the bot to 1500.
+
+These ratings are a rough ladder, not calibrated Elo. Higher settings reliably beat lower ones (`tests/ladder.test.js`), but they haven't been measured against rated human players.
+
+### Fixed levels
+
 | Level | What it does |
 |---|---|
 | 1 · Novice | 1-ply search with heavy noise |
@@ -67,9 +84,9 @@ The engine is written from scratch in JavaScript and runs in Web Workers. It use
 | 3 · Club | 4-ply search with light noise |
 | 4 · Strong | Full search, 1.2 s per move |
 | 5 · Master | Full search, 2.5 s per move, adapts its style to you |
-| 6 · **Shutdown** (default) | Full search, 3.5 s per move, every exploit turned on |
+| 6 · **Shutdown** | Full search, 3.5 s per move, every exploit turned on |
 
-All levels except Novice use the opponent model.
+All fixed levels except Novice use the opponent model.
 
 ## Your data
 
@@ -93,6 +110,7 @@ tests/
   engine.test.js       tactics, mates, stalemate avoidance, self-play
   model.test.js        the bot steers into a user's known blunder only with the model on
   learning.test.js     full loop: scripted player with habits → profile → bot exploits
+  ladder.test.js       adaptive strength ladder: higher ratings beat lower ones
   test_server.py       server and storage
   e2e.test.js          Playwright: real clicks/drags, coaching, review, habits, drills, persistence
 ```

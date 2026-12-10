@@ -22,10 +22,11 @@ const check = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if
   await page.goto(`http://localhost:${port}/`);
   await page.waitForFunction(() => window.shocker && window.shocker.game);
   // make the test fast: choose white, strong level
-  await page.evaluate(() => { const s = window.shocker.profile.settings; s.color = 'white'; s.level = 'club'; });
+  await page.evaluate(() => { const s = window.shocker.profile.settings; s.color = 'white'; s.level = 'adaptive'; });
   await page.click('#btnNew');
   await page.click('#ngColor button[data-v="white"]');
-  await page.selectOption('#ngLevel', 'club');
+  await page.selectOption('#ngLevel', 'adaptive');
+  check((await page.textContent('#botSub')).includes('1500'), 'adaptive bot starts at ≈1500');
   await page.click('#ngStart');
   await page.waitForFunction(() => window.shocker.game && window.shocker.game.userColor === 0 && window.shocker.game.moves.length === 0);
 
@@ -71,12 +72,15 @@ const check = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if
   await page.click('#btnResign');
   await page.waitForSelector('#sumReview', { timeout: 30000 });
   await page.screenshot({ path: path.join(SHOTS, '2-summary.png') });
+  const sum = await page.textContent('#modalCard');
+  check(/Bot level/.test(sum) && /1500 → ≈1/.test(sum), 'summary shows adaptive level change: ' + (sum.match(/≈1500 → ≈\d+/) || [''])[0]);
   const prof = JSON.parse(fs.readFileSync(path.join(dataDir, 'profile.json'), 'utf8'));
   check(prof.games.length === 1, 'game saved to profile.json on disk');
   const userPlies = prof.games[0].moves.filter((_, i) => i % 2 === 0).length;
   check(prof.games[0].analysis.length === userPlies, `every user move analysed (${prof.games[0].analysis.length}/${userPlies})`);
   check(Object.keys(prof.userMoves).length >= 4, 'user move tree learned (' + Object.keys(prof.userMoves).length + ' positions)');
   check(prof.drills.length >= 1, 'mistakes became drills (' + prof.drills.length + ')');
+  check(prof.adaptive.history.length === 1 && prof.adaptive.botRating < 1500, 'adaptive level eased after a blunder-filled loss (now ' + prof.adaptive.botRating + ')');
 
   await page.click('#sumReview');
   await page.waitForSelector('#reviewMoves .rm');
@@ -85,6 +89,7 @@ const check = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if
 
   await page.click('.tabs button[data-tab="habits"]');
   await page.waitForSelector('#chPhase svg');
+  check(await page.locator('#chRating svg').count() === 1, 'adaptive level chart shown');
   check((await page.textContent('#habitsContent')).includes('How Shocker is adapting'), 'habits page renders');
   await page.screenshot({ path: path.join(SHOTS, '4-habits.png'), fullPage: true });
 

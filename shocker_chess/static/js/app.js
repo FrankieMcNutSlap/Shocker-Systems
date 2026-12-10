@@ -6,6 +6,7 @@
   const $ = (id) => document.getElementById(id);
 
   const LEVELS = {
+    adaptive: { label: 'Adaptive (starts ≈1500, gets stronger as you improve)', adaptive: true },
     novice: { label: '1 · Novice', maxDepth: 1, noise: 200, timeMs: 300, model: false },
     casual: { label: '2 · Casual', maxDepth: 2, noise: 90, timeMs: 500, model: true },
     club: { label: '3 · Club', maxDepth: 4, noise: 35, timeMs: 800, model: true },
@@ -59,7 +60,19 @@
     hintsUsed: 0,
   };
 
-  function lvl() { return LEVELS[app.profile.settings.level] || LEVELS.shutdown; }
+  /** Engine settings for the current game (fixed at game start for the adaptive level). */
+  function lvl() {
+    const key = app.game ? app.game.level : app.profile.settings.level;
+    if (key === 'adaptive' || !LEVELS[key]) {
+      const rating = app.game && app.game.botRating ? app.game.botRating : app.profile.adaptive.botRating;
+      return Object.assign({ label: 'Adaptive', adaptive: true }, P.adaptiveParams(rating));
+    }
+    return LEVELS[key];
+  }
+  function levelText() {
+    const L = lvl();
+    return L.adaptive ? `Adaptive · ≈${L.rating}` : 'Level: ' + L.label.replace(/^\d · /, '');
+  }
   function save(immediate) { return ShockerStorage.save(app.profile, immediate); }
 
   function refreshKnowledge() {
@@ -76,7 +89,7 @@
     const style = L.style ? { botColor: userColor ^ 1, tradeBias: st.tradeBias, kingAttack: st.kingAttack, contempt: st.contempt }
       : { botColor: userColor ^ 1, tradeBias: 0, kingAttack: 0, contempt: 0 };
     const model = L.model ? P.engineModel(app.profile, userColor) : [];
-    const exploitCap = L.fullExploit ? st.exploitCap : Math.min(st.exploitCap, 90);
+    const exploitCap = L.adaptive ? Math.min(st.exploitCap, L.exploitCap) : L.fullExploit ? st.exploitCap : Math.min(st.exploitCap, 90);
     await app.bot.config({ style, userColor, model, exploitCap });
   }
 
@@ -117,7 +130,7 @@
     app.game = {
       id: Date.now().toString(36), date: Date.now(), startFen: C.START_FEN, userColor,
       moves: [], sans: [], fens: [C.START_FEN], analysis: {}, over: false, result: null, reason: null,
-      level: s.level, takebacks: 0, hints: 0, evals: {},
+      level: LEVELS[s.level] ? s.level : 'adaptive', botRating: app.profile.adaptive.botRating, takebacks: 0, hints: 0, evals: {},
     };
     app.coachChain = Promise.resolve();
     app.viewPly = null;
@@ -126,7 +139,7 @@
     app.board.setOrientation(userColor);
     app.board.setArrows([]);
     app.board.setMarks({});
-    $('botSub').textContent = 'Level: ' + lvl().label.replace(/^\d · /, '');
+    $('botSub').textContent = levelText();
     $('userSub').textContent = userColor === C.WHITE ? 'White' : 'Black';
     await configureBot(userColor);
     await app.coach.config({ style: { botColor: -1, tradeBias: 0, kingAttack: 0, contempt: 0 }, userColor: -1, model: [] });
@@ -194,7 +207,11 @@
       // opening book (skipped when the bot sees a chance to steer you into a known mistake)
       if (L.noise < 100) uci = P.botOpeningMove(app.profile, app.pos, g.moves.length, L.model);
       if (!uci) {
-        const res = await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: L.timeMs, maxDepth: L.maxDepth, noise: L.noise, useModel: L.model });
+        // lower adaptive ratings occasionally play a careless, human-like move
+        const careless = L.careless && g.moves.length >= 8 && Math.random() < L.careless;
+        const res = careless
+          ? await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: 200, maxDepth: 1, noise: 160, useModel: false })
+          : await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: L.timeMs, maxDepth: L.maxDepth, noise: L.noise, useModel: L.model });
         uci = res.best;
       }
     } catch (e) {
@@ -339,12 +356,13 @@
     const record = {
       id: g.id, date: g.date, startFen: g.startFen, userColor: g.userColor, result, reason,
       moves: g.moves.slice(), analysis: analysis.map(slimAnalysis), accuracy,
-      opening: Book.openingName(g.moves), level: g.level, takebacks: g.takebacks, hints: g.hints,
+      opening: Book.openingName(g.moves), level: g.level, botRating: g.level === 'adaptive' ? g.botRating : null, takebacks: g.takebacks, hints: g.hints,
     };
     g.record = record;
     const userMoves = analysis.length;
     if (userMoves >= 2) {
       P.learnFromGame(app.profile, record);
+      if (record.level === 'adaptive') record.ratingChange = P.updateAdaptive(app.profile, record);
       await save(true);
       refreshKnowledge();
     }
@@ -367,6 +385,15 @@
     return c;
   }
 
+  function ratingChangeHtml(rc) {
+    const d = rc.delta;
+    const arrow = d > 0 ? '▲' : d < 0 ? '▼' : '■';
+    const msg = d > 0 ? 'Nice game - Shocker levels up to keep pushing you.' : d < 0 ? 'Shocker eases off a little for the next game.' : 'Shocker stays at this level.';
+    return `<div class="rating-change"><div><span class="muted small">Bot level</span><br><b>≈${rc.before} → ≈${rc.after}</b> <span class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${arrow} ${d > 0 ? '+' : ''}${d}</span></div>
+      <div><span class="muted small">Your estimated rating</span><br><b>≈${rc.userAfter}</b> <span class="muted small">(${rc.userAfter - rc.userBefore >= 0 ? '+' : ''}${rc.userAfter - rc.userBefore})</span></div></div>
+      <p class="small muted">${esc(msg)} (${esc(rc.why)})</p>`;
+  }
+
   function showSummary(record, label, learned) {
     const c = classCounts(record.analysis);
     const themes = {};
@@ -374,6 +401,7 @@
     const top = Object.entries(themes).sort((a, b) => b[1] - a[1]).slice(0, 3);
     $('modalCard').innerHTML = `<h2>${esc(label)}</h2>
       <p class="muted">${esc(record.result)} · ${esc(record.reason)} · ${esc(record.opening)}</p>
+      ${record.ratingChange ? ratingChangeHtml(record.ratingChange) : ''}
       <div class="review-summary">
         <div class="tile"><div class="v">${record.accuracy != null ? record.accuracy.toFixed(1) + '%' : '-'}</div><div class="l">Your accuracy</div></div>
         <div class="tile"><div class="v">${c.mistake}</div><div class="l"><span class="cls c-mistake">? Mistakes</span></div></div>
@@ -550,12 +578,15 @@
     let h = `<div class="tiles">
       <div class="tile"><div class="v">${s.games}</div><div class="l">Games · ${s.wins}W ${s.draws}D ${s.losses}L</div></div>
       <div class="tile"><div class="v">${s.avgAccuracy != null ? s.avgAccuracy.toFixed(1) + '%' : '-'}</div><div class="l">Average accuracy</div></div>
+      <div class="tile"><div class="v">≈${app.profile.adaptive.botRating}</div><div class="l">Adaptive bot level</div></div>
+      <div class="tile"><div class="v">≈${app.profile.adaptive.userRating}</div><div class="l">Your estimated rating</div></div>
       <div class="tile"><div class="v">${s.knownPositions}</div><div class="l">Positions the bot remembers</div></div>
       <div class="tile"><div class="v">${s.trapPositions}</div><div class="l">Positions where your habit is a mistake</div></div>
     </div>`;
     h += `<div class="box-title">How Shocker is adapting to you</div>` + app.adapt.notes.map((n) => `<div class="adapt"><span class="ai">${n.icon}</span><span>${esc(n.text)}</span></div>`).join('');
     const focus = P.focusAreas(s);
     if (focus.length) h += `<div class="box-title">Your habits to fix</div>` + focus.map((f) => `<div class="focus"><b>${esc(f.label)}</b>${esc(f.tip)}</div>`).join('');
+    if (app.profile.adaptive.history.length) h += `<div class="box-title">Adaptive bot level after each game (it rises as you improve)</div><div id="chRating"></div>`;
     h += `<div class="box-title">Accuracy per game (last 30)</div><div id="chAcc"></div>`;
     h += `<div class="box-title">Average loss per move by game phase (centipawns, lower is better)</div><div id="chPhase"></div>`;
     h += `<div class="box-title">Mistake themes (weighted: blunder 3, mistake 2, inaccuracy 1)</div><div id="chThemes"></div>`;
@@ -570,6 +601,16 @@
       <tr><td>Moves: best · good · ?! · ? · ??</td><td class="n">${s.classes.best} · ${s.classes.excellent + s.classes.good} · ${s.classes.inaccuracy} · ${s.classes.mistake} · ${s.classes.blunder}</td></tr>
     </table>`;
     el.innerHTML = h;
+    const rh = app.profile.adaptive.history.slice(-40);
+    if (rh.length) {
+      const pts = [{ label: 'start', y: rh[0].botBefore, tip: `Start: ≈${rh[0].botBefore}` }].concat(rh.map((h) => ({
+        label: new Date(h.date).toLocaleDateString(), y: h.bot,
+        tip: `${new Date(h.date).toLocaleDateString()}<br>${h.score === 1 ? 'Win' : h.score === 0 ? 'Loss' : 'Draw'}${h.accuracy != null ? ', accuracy ' + h.accuracy + '%' : ''}<br>Bot level ≈${h.botBefore} → ≈${h.bot}<br>Your estimate ≈${h.user}`,
+      })));
+      const ys = pts.map((p) => p.y);
+      const lo = Math.floor((Math.min(...ys) - 50) / 100) * 100, hi = Math.ceil((Math.max(...ys) + 50) / 100) * 100;
+      Charts.line($('chRating'), pts, { yMin: lo, yMax: hi, ticks: [lo, (lo + hi) / 2, hi], title: 'Adaptive bot level', headers: ['Game', 'Bot level'] });
+    }
     const trend = s.accuracyTrend.slice(-30);
     if (trend.length) {
       Charts.line($('chAcc'), trend.map((t, i) => ({
@@ -751,6 +792,13 @@
         await save(true);
         location.reload();
       } catch (err) { alert('Import failed: ' + err.message); }
+    };
+    $('btnResetLevel').onclick = () => {
+      if (!confirm('Reset the adaptive bot back to ≈1500?')) return;
+      P.resetAdaptive(app.profile);
+      save(true);
+      if (app.game && !app.game.moves.length) { app.game.botRating = app.profile.adaptive.botRating; $('botSub').textContent = levelText(); }
+      alert('Adaptive level reset to ≈1500. It applies from your next game.');
     };
     $('btnReset').onclick = async () => {
       if (!confirm('Erase all games, habits and drills? The bot will forget everything about you.')) return;

@@ -11,6 +11,80 @@
 
   const MAX_POSITIONS = 40000;
   const MAX_GAMES = 500;
+  const START_RATING = 1500, MIN_RATING = 600, MAX_RATING = 2800;
+
+  // Approximate strength ladder: rating -> engine settings (interpolated).
+  // depth 64 = unlimited (time-limited). These ratings are rough estimates, not calibrated Elo.
+  const LADDER = [
+    [600, 1, 260, 250, 0.22], [900, 1, 170, 300, 0.15], [1200, 2, 100, 400, 0.10],
+    [1500, 3, 55, 600, 0.06], [1800, 4, 28, 800, 0.03], [2000, 6, 14, 1000, 0.015],
+    [2200, 9, 6, 1400, 0], [2400, 64, 0, 2000, 0], [2600, 64, 0, 2800, 0], [2800, 64, 0, 3500, 0],
+  ]; // [rating, maxDepth, noise, timeMs, carelessChance]
+
+  /** Engine settings for a bot rating. */
+  function adaptiveParams(rating) {
+    const r = Math.max(MIN_RATING, Math.min(MAX_RATING, rating));
+    let i = 0;
+    while (i < LADDER.length - 2 && LADDER[i + 1][0] <= r) i++;
+    const a = LADDER[i], b = LADDER[i + 1];
+    const t = Math.max(0, Math.min(1, (r - a[0]) / (b[0] - a[0])));
+    const lerp = (x, y) => x + (y - x) * t;
+    const dA = a[1] === 64 ? 14 : a[1], dB = b[1] === 64 ? 14 : b[1];
+    const d = Math.round(lerp(dA, dB));
+    return {
+      rating: Math.round(r),
+      maxDepth: d >= 14 ? 64 : d,
+      noise: Math.round(lerp(a[2], b[2])),
+      timeMs: Math.round(lerp(a[3], b[3])),
+      careless: lerp(a[4], b[4]),
+      model: r >= 1200,
+      style: r >= 1800,
+      fullExploit: r >= 2400,
+      exploitCap: Math.round(Math.max(40, Math.min(250, 40 + (r - 1200) / 1200 * 210))),
+    };
+  }
+
+  /**
+   * After an adaptive game: move the bot's rating toward your level. Good games raise it
+   * gradually; poor losses lower it a little. Also keeps an Elo-style estimate of your rating.
+   */
+  function updateAdaptive(profile, game) {
+    const ad = profile.adaptive;
+    const s = userScore(game);
+    const acc = game.accuracy != null ? game.accuracy : 65;
+    const assisted = (game.hints || 0) + (game.takebacks || 0) > 0;
+    const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+    let delta, why;
+    if (s === 1) {
+      delta = 30 + clamp((acc - 70) * 0.8, -10, 20);
+      const recent = ad.history.slice(-1);
+      if (recent.length && recent[0].score === 1) { delta += 10; why = 'win streak'; } else why = 'you won';
+      if (assisted) { delta /= 2; why += ' (with hints/takebacks: half credit)'; }
+    } else if (s === 0.5) {
+      delta = 10 + clamp((acc - 75) * 0.6, -10, 10);
+      why = 'draw';
+      if (assisted) delta /= 2;
+    } else if (acc >= 85) {
+      delta = 0; why = 'loss, but you played accurately';
+    } else {
+      delta = -clamp(15 + (75 - acc) * 0.5, 10, 35);
+      why = 'loss';
+    }
+    delta = Math.round(delta);
+    const before = ad.botRating, userBefore = ad.userRating;
+    ad.botRating = clamp(before + delta, MIN_RATING, MAX_RATING);
+    const n = ad.history.length;
+    const K = n < 10 ? 40 : 24;
+    const expected = 1 / (1 + Math.pow(10, (before - userBefore) / 400));
+    ad.userRating = Math.round(clamp(userBefore + K * (s - expected), 100, 3200));
+    ad.history.push({ id: game.id, date: game.date, bot: ad.botRating, botBefore: before, user: ad.userRating, score: s, accuracy: game.accuracy });
+    if (ad.history.length > MAX_GAMES) ad.history = ad.history.slice(-MAX_GAMES);
+    return { before, after: ad.botRating, delta: ad.botRating - before, userBefore, userAfter: ad.userRating, why };
+  }
+
+  function resetAdaptive(profile, rating) {
+    profile.adaptive.botRating = rating || START_RATING;
+  }
 
   function emptyProfile() {
     return {
@@ -18,11 +92,12 @@
       name: 'You',
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      settings: { level: 'shutdown', color: 'random', liveCoach: true, habitAlerts: true, showEval: false, sound: false },
+      settings: { level: 'adaptive', color: 'random', liveCoach: true, habitAlerts: true, showEval: false, sound: false },
       games: [],
       userMoves: {}, // posKey -> {uci: [count, totalLoss]}
       botBook: {},   // posKey -> {uci: [count, botPoints]}
       drills: [],
+      adaptive: { botRating: START_RATING, userRating: START_RATING, history: [] },
     };
   }
 
@@ -35,6 +110,11 @@
     out.userMoves = p.userMoves || {};
     out.botBook = p.botBook || {};
     out.drills = Array.isArray(p.drills) ? p.drills : [];
+    if (!p.adaptive || typeof p.adaptive.botRating !== 'number') {
+      // older profiles: switch to the adaptive level once
+      out.adaptive = { botRating: START_RATING, userRating: START_RATING, history: [] };
+      out.settings.level = 'adaptive';
+    }
     return out;
   }
 
@@ -352,7 +432,7 @@
     return out + line.trim() + '\n';
   }
 
-  const api = { emptyProfile, normalize, learnFromGame, engineModel, habitAlert, chooseBookMove, botOpeningMove, trapScore, computeStats, deriveStyle, focusAreas, nextDrill, gradeDrill, userScore, toPgn };
+  const api = { START_RATING, adaptiveParams, updateAdaptive, resetAdaptive, emptyProfile, normalize, learnFromGame, engineModel, habitAlert, chooseBookMove, botOpeningMove, trapScore, computeStats, deriveStyle, focusAreas, nextDrill, gradeDrill, userScore, toPgn };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ShockerProfile = api;
 })(typeof self !== 'undefined' ? self : this);
