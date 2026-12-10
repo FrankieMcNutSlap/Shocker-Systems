@@ -58,12 +58,18 @@ const profile = P.emptyProfile();
 const before = playGame(profile, true); // nothing learned yet
 console.log('game 1 (no knowledge):', before);
 for (let i = 0; i < 5; i++) console.log('training game', i + 2, playGame(profile, true));
-const after = playGame(profile, true);
-console.log('after learning       :', after);
+// Controlled comparison from the same trained profile (no further learning):
+// how often does the bot land the player in positions where their habit is a known mistake?
+const frozen = JSON.stringify(profile);
+let withL = 0, withoutL = 0, winsWith = 0, pliesWith = 0, pliesWithout = 0;
+for (let i = 0; i < 3; i++) {
+  const a = playGame(JSON.parse(frozen), true); withL += a.alerts; winsWith += a.result === '1-0'; pliesWith += a.plies;
+  const b = playGame(JSON.parse(frozen), false); withoutL += b.alerts; pliesWithout += b.plies;
+}
+console.log(`habit-trap hits with exploitation: ${withL}, without: ${withoutL}; avg game length ${Math.round(pliesWith / 3)} vs ${Math.round(pliesWithout / 3)} plies; wins with exploitation ${winsWith}/3`);
 const stats = P.computeStats(profile);
-console.log('themes:', stats.themes, 'trapPositions:', stats.trapPositions);
 console.log('adaptations:', P.deriveStyle(profile, stats).notes.map((n) => n.text));
 if (process.env.DUMP_PROFILE) require('fs').writeFileSync(process.env.DUMP_PROFILE, JSON.stringify(profile));
-let ok = after.alerts > 0 && after.result === '1-0';
+const ok = withL > withoutL && winsWith >= 2;
 console.log(ok ? 'LEARNING LOOP OK' : 'LEARNING LOOP CHECK FAILED');
 process.exit(ok ? 0 : 1);

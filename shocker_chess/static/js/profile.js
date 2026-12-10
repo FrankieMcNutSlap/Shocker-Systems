@@ -147,7 +147,7 @@
   }
 
   /** Pick a bot opening move: book moves, re-weighted by how well each has worked against you. */
-  function chooseBookMove(profile, pos, ply) {
+  function chooseBookMove(profile, pos, ply, exploit = true) {
     if (ply >= 16) return null;
     const key = pos.key();
     const fromBook = Book.movesFor(key);
@@ -171,7 +171,7 @@
       // steer toward the parts of your opening tree where you have gone wrong before
       const m = pos.uciToMove(c.uci);
       pos.make(m);
-      const ts = trapScore(profile, pos, 2);
+      const ts = exploit ? trapScore(profile, pos, 2) : 0;
       pos.unmake();
       w *= 1 + Math.min(ts, 600) / 25;
       list.push({ uci: c.uci, w, ts });
@@ -196,7 +196,7 @@
         if (al) return null;
       }
     }
-    return chooseBookMove(profile, pos, ply);
+    return chooseBookMove(profile, pos, ply, exploit);
   }
 
   /** Aggregate statistics about your play. */
