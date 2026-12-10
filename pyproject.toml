@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shocker-chess"
+version = "1.0.0"
+description = "A local chess bot that learns your habits, exploits them, and coaches your mistakes."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+shocker-chess = "shocker_chess.server:main"
+
+[tool.setuptools]
+packages = ["shocker_chess"]
+
+[tool.setuptools.package-data]
+shocker_chess = ["static/*.html", "static/css/*.css", "static/js/*.js"]

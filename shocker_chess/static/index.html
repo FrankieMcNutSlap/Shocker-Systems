@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shocker Chess</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">♞</span> Shocker Chess <span class="tagline">learns your habits · beats them · coaches you</span></div>
+  <div class="top-right"><span id="saveWhere" class="muted small"></span></div>
+</header>
+
+<main class="layout">
+  <section class="left">
+    <div class="player-bar" id="botBar">
+      <span class="avatar bot">⚡</span>
+      <div class="pinfo"><div class="pname">Shocker</div><div class="psub" id="botSub">Level: Shutdown</div></div>
+      <div class="thinking hidden" id="thinking"><span></span><span></span><span></span></div>
+    </div>
+    <div class="board-wrap">
+      <div class="evalbar hidden" id="evalbar" title="Engine evaluation"><div class="fill" id="evalFill"></div><span id="evalText"></span></div>
+      <div id="board"></div>
+    </div>
+    <div class="player-bar" id="userBar">
+      <span class="avatar user">☺</span>
+      <div class="pinfo"><div class="pname">You</div><div class="psub" id="userSub"></div></div>
+    </div>
+    <div class="controls">
+      <button id="btnNew" class="primary">New game</button>
+      <button id="btnUndo" title="Take back your last move">Takeback</button>
+      <button id="btnHint" title="Show the engine's best move">Hint</button>
+      <button id="btnResign" title="Resign the game">Resign</button>
+      <button id="btnFlip" title="Flip board">Flip</button>
+    </div>
+  </section>
+
+  <section class="right">
+    <nav class="tabs" role="tablist">
+      <button data-tab="play" class="active">Play</button>
+      <button data-tab="review">Review</button>
+      <button data-tab="habits">Habits</button>
+      <button data-tab="drills">Drills <span id="drillBadge" class="badge hidden"></span></button>
+      <button data-tab="settings">Settings</button>
+    </nav>
+
+    <!-- PLAY -->
+    <div class="panel" id="tab-play">
+      <div id="gameStatus" class="status-line"></div>
+      <div id="habitAlert" class="alert hidden"></div>
+      <div class="coach-box">
+        <div class="box-title">Coach</div>
+        <div id="coachFeed" class="coach-feed"><div class="muted">Make a move - I'll comment on each one.</div></div>
+      </div>
+      <div class="box-title">Moves</div>
+      <div id="moveList" class="move-list"></div>
+      <div id="backToGame" class="hidden"><button id="btnLive">Back to the live position ▶</button></div>
+    </div>
+
+    <!-- REVIEW -->
+    <div class="panel hidden" id="tab-review">
+      <div class="row">
+        <select id="reviewSelect" aria-label="Game to review"></select>
+      </div>
+      <div id="reviewSummary" class="review-summary"></div>
+      <div class="nav-buttons">
+        <button data-nav="start" title="Start">⏮</button><button data-nav="prev" title="Previous (←)">◀</button>
+        <span id="reviewPly" class="muted"></span>
+        <button data-nav="next" title="Next (→)">▶</button><button data-nav="end" title="End">⏭</button>
+        <button id="btnNextMistake" title="Jump to your next mistake">Next mistake ⤼</button>
+      </div>
+      <div id="reviewExplain" class="explain"></div>
+      <div class="box-title">Your moves</div>
+      <div id="reviewMoves" class="review-moves"></div>
+    </div>
+
+    <!-- HABITS -->
+    <div class="panel hidden" id="tab-habits">
+      <div id="habitsContent"></div>
+    </div>
+
+    <!-- DRILLS -->
+    <div class="panel hidden" id="tab-drills">
+      <div id="drillContent"></div>
+    </div>
+
+    <!-- SETTINGS -->
+    <div class="panel hidden" id="tab-settings">
+      <div class="form">
+        <label>Bot strength
+          <select id="setLevel"></select>
+        </label>
+        <label>Your color
+          <select id="setColor">
+            <option value="random">Random</option><option value="white">White</option><option value="black">Black</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="setLiveCoach"> Live coaching (comment on every move during the game)</label>
+        <label class="check"><input type="checkbox" id="setHabitAlerts"> Habit alerts (warn me when I'm about to repeat a past mistake)</label>
+        <label class="check"><input type="checkbox" id="setShowEval"> Show evaluation bar during the game</label>
+        <div class="box-title">Your data</div>
+        <p class="muted small" id="dataWhere"></p>
+        <div class="row wrap">
+          <button id="btnExport">Export profile</button>
+          <label class="button">Import profile<input type="file" id="fileImport" accept="application/json" hidden></label>
+          <button id="btnPgn">Download all games (PGN)</button>
+          <button id="btnReset" class="danger">Reset everything</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="modal hidden" id="modal"><div class="modal-card" id="modalCard"></div></div>
+<div id="tooltip" class="tooltip hidden"></div>
+
+<script src="js/chess-core.js"></script>
+<script src="js/book.js"></script>
+<script src="js/coach.js"></script>
+<script src="js/profile.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/board.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
