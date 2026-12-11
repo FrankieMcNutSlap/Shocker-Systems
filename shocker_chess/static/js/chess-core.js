@@ -118,6 +118,8 @@
       if (b[28] !== (ROOK | 8)) this.castle &= ~4;
       if (b[21] !== (ROOK | 8)) this.castle &= ~8;
       this.ep = parts[3] && parts[3] !== '-' ? parseSq(parts[3]) : 0;
+      this.count = 0;
+      for (let i = 0; i < 64; i++) { const p = b[MB64[i]]; if (p > 0 && (p & 7) !== KING) this.count++; }
       this.half = parseInt(parts[4] || '0', 10) || 0;
       this.full = parseInt(parts[5] || '1', 10) || 1;
       this.sp = 0;
@@ -329,6 +331,7 @@
         lo ^= Z_LO[cap * 120 + to]; hi ^= Z_HI[cap * 120 + to];
       }
       this.uCap[i] = cap;
+      if (cap) this.count--;
       lo ^= Z_LO[piece * 120 + from]; hi ^= Z_HI[piece * 120 + from];
       b[from] = 0;
       const np = promo ? (promo | (us << 3)) : piece;
@@ -368,6 +371,7 @@
       if (promo) piece = PAWN | (us << 3);
       b[from] = piece;
       const cap = this.uCap[i];
+      if (cap) this.count++;
       if (fl & FL_EP) {
         b[to] = 0;
         b[to + (us === WHITE ? 10 : -10)] = cap;
@@ -442,6 +446,7 @@
     }
 
     insufficientMaterial() {
+      if (this.count > 3) return false;
       const b = this.board;
       let minors = 0, bishopsColor = [0, 0], knights = 0;
       for (let i = 0; i < 64; i++) {
@@ -547,41 +552,67 @@
   const PHASE_W = [0, 0, 1, 1, 2, 4, 0];
   const VALUE = [0, 100, 320, 330, 500, 900, 20000];
 
-  /** Static exchange evaluation of a capture on `to` by piece on `from` (side to move). */
+  const SEE_GAIN = new Int32Array(40);
+  const SEE_SQ = new Int32Array(40), SEE_PC = new Int32Array(40);
+
+  /** Least valuable attacker of `side` on `sq` (board possibly with pieces removed). Returns square or 0. */
+  function leastAttacker(b, sq, side) {
+    const cb = side << 3;
+    const pawn = PAWN | cb;
+    if (side === WHITE) { if (b[sq + 9] === pawn) return sq + 9; if (b[sq + 11] === pawn) return sq + 11; }
+    else { if (b[sq - 9] === pawn) return sq - 9; if (b[sq - 11] === pawn) return sq - 11; }
+    for (let i = 0; i < 8; i++) if (b[sq + N_DIRS[i]] === (KNIGHT | cb)) return sq + N_DIRS[i];
+    let bq = 0, rq = 0, qq = 0;
+    for (let i = 0; i < 4; i++) {
+      const d = B_DIRS[i]; let t = sq + d;
+      while (b[t] === 0) t += d;
+      if (b[t] === (BISHOP | cb)) return t;
+      if (b[t] === (QUEEN | cb)) qq = t;
+    }
+    for (let i = 0; i < 4; i++) {
+      const d = R_DIRS[i]; let t = sq + d;
+      while (b[t] === 0) t += d;
+      if (b[t] === (ROOK | cb)) rq = t;
+      else if (b[t] === (QUEEN | cb) && !qq) qq = t;
+    }
+    if (rq) return rq;
+    if (qq) return qq;
+    for (let i = 0; i < 8; i++) if (b[sq + K_DIRS[i]] === (KING | cb)) return sq + K_DIRS[i];
+    return 0;
+  }
+
+  /** Static exchange evaluation of capture m (side to move). Board is restored afterwards. */
   function see(pos, m) {
     const b = pos.board;
     const from = mFrom(m), to = mTo(m);
-    let gain = [], d = 0;
-    let target = (mFlags(m) & FL_EP) ? PAWN : (b[to] & 7);
-    gain[0] = target ? VALUE[target] : 0;
-    // simulate on a copy of the board
-    const save = new Int8Array(b);
+    const ep = (mFlags(m) & FL_EP) !== 0;
     let side = pos.side;
-    let attackerSq = from;
-    let attackerType = b[from] & 7;
-    if (mFlags(m) & FL_EP) b[to + (side === WHITE ? 10 : -10)] = 0;
-    const pseudo = { board: b };
+    const gain = SEE_GAIN;
+    let nRemoved = 0;
+    const remove = (sq) => { SEE_SQ[nRemoved] = sq; SEE_PC[nRemoved] = b[sq]; nRemoved++; b[sq] = 0; };
+    const targetVal = ep ? VALUE[PAWN] : VALUE[b[to] & 7];
+    const toPiece = b[to];
+    if (ep) remove(to + (side === WHITE ? 10 : -10));
+    gain[0] = targetVal;
+    let d = 0;
+    let attackerSq = from, attackerVal = VALUE[b[from] & 7];
+    // the capturing piece now stands on `to`; remove it from its origin
+    remove(from);
+    b[to] = 0;
     while (true) {
       d++;
-      gain[d] = VALUE[attackerType] - gain[d - 1];
+      gain[d] = attackerVal - gain[d - 1];
       if (Math.max(-gain[d - 1], gain[d]) < 0) break;
-      b[to] = b[attackerSq];
-      b[attackerSq] = 0;
       side ^= 1;
-      // find least valuable attacker of `side`
-      const atk = Position.prototype.attackers.call(pseudo, to, side);
-      if (!atk.length) break;
-      let best = -1, bestV = 1e9;
-      for (const s of atk) { const v = VALUE[b[s] & 7]; if (v < bestV) { bestV = v; best = s; } }
-      attackerSq = best;
-      attackerType = b[best] & 7;
-      if (attackerType === KING) {
-        // king can only capture if no further attackers
-        const atk2 = Position.prototype.attackers.call(pseudo, to, side ^ 1);
-        if (atk2.length) break;
-      }
+      const s2 = leastAttacker(b, to, side);
+      if (!s2) break;
+      if ((b[s2] & 7) === KING && leastAttacker(b, to, side ^ 1)) break;
+      attackerVal = VALUE[b[s2] & 7];
+      remove(s2);
+      if (d >= 38) break;
     }
-    b.set(save);
+    for (let i = nRemoved - 1; i >= 0; i--) b[SEE_SQ[i]] = SEE_PC[i];
+    b[to] = toPiece;
     while (--d) gain[d - 1] = -Math.max(-gain[d - 1], gain[d]);
     return gain[0];
   }

@@ -102,6 +102,7 @@
   const LMR = new Int8Array(64 * 64);
   for (let d = 1; d < 64; d++) for (let n = 1; n < 64; n++) LMR[d * 64 + n] = Math.floor(0.75 + Math.log(d) * Math.log(n) / 2.25);
 
+  const EV_SIZE = 1 << 18, EV_MASK = EV_SIZE - 1;
   const TT_BITS = 20, TT_SIZE = 1 << TT_BITS, TT_MASK = TT_SIZE - 1;
   const TT_EXACT = 1, TT_LOWER = 2, TT_UPPER = 3;
 
@@ -130,6 +131,7 @@
       this.pawnAtt0 = new Int8Array(120); this.pawnAtt1 = new Int8Array(120);
       this.pawnList = new Int32Array(64); this.rookList = new Int32Array(40);
       this.T = null;
+      this.evKey = new Int32Array(EV_SIZE); this.evLo = new Int32Array(EV_SIZE); this.evVal = new Int32Array(EV_SIZE);
       this.style = { botColor: -1, tradeBias: 0, kingAttack: 0, contempt: 0 };
       this.model = null;
       this.userColor = -1;
@@ -142,6 +144,7 @@
 
     clearTT() {
       this.ttLo.fill(0); this.ttHi.fill(0); this.ttFlag.fill(0);
+      this.evKey.fill(0); this.evLo.fill(0);
     }
 
     setConfig(cfg) {
@@ -189,6 +192,17 @@
      * T (optional Float64Array(2*NF)) receives the feature counts, for tuning.
      */
     evaluate(T) {
+      if (!T) {
+        const ei = this.pos.hlo & EV_MASK;
+        if (this.evKey[ei] === this.pos.hhi && this.evLo[ei] === this.pos.hlo) return this.evVal[ei];
+        const v = this.evaluateFull(null);
+        this.evKey[ei] = this.pos.hhi; this.evLo[ei] = this.pos.hlo; this.evVal[ei] = v;
+        return v;
+      }
+      return this.evaluateFull(T);
+    }
+
+    evaluateFull(T) {
       const pos = this.pos, b = pos.board;
       this.T = T || null;
       const sm = this.sm, se = this.se;
@@ -620,6 +634,7 @@
         pos.make(m);
       }
       this.useModel = !!(opts.useModel && this.model && this.userColor >= 0);
+      if ((opts.noise || 0) !== this.noise) { this.evKey.fill(0); this.evLo.fill(0); }
       this.noise = opts.noise || 0;
       this.nodes = 0;
       this.stop = false;
