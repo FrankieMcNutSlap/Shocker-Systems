@@ -54,6 +54,38 @@
   const PASSED_MG = [0, 5, 10, 18, 30, 50, 80, 0];
   const PASSED_EG = [0, 10, 18, 32, 55, 90, 140, 0];
 
+  // ---- evaluation features (each has a middlegame and an endgame weight) ----
+  const F_MAT = 0, F_PST = 5, F_PASSED = 389, F_ISO = 397, F_DBL = 398, F_ROPEN = 399, F_RSEMI = 400,
+    F_BPAIR = 401, F_MOB = 402, F_SH1 = 406, F_SH2 = 407, F_SHMISS = 408, F_KOPEN = 409, F_KNOTHOME = 410,
+    F_PKPROX = 411, F_TEMPO = 412, F_KATT = 413, F_ROOK7 = 417, F_PTHREAT = 418, F_PBLOCK = 419,
+    F_PSUPP = 420, F_OUTPOST = 421, NF = 422;
+
+  /** Hand-written starting weights (used when no tuned parameters are available). */
+  function defaultParams() {
+    const mg = new Array(NF).fill(0), eg = new Array(NF).fill(0);
+    const mobBase = [0, 0, 4 * 4, 6 * 4, 7 * 2, 13 * 1], mobBaseEg = [0, 0, 4 * 4, 6 * 4, 7 * 4, 13 * 2];
+    for (let t = 1; t <= 5; t++) { mg[F_MAT + t - 1] = MG_VAL[t] - mobBase[t]; eg[F_MAT + t - 1] = EG_VAL[t] - mobBaseEg[t]; }
+    for (let t = 1; t <= 6; t++) for (let i = 0; i < 64; i++) { mg[F_PST + (t - 1) * 64 + i] = PST_MG[t][i]; eg[F_PST + (t - 1) * 64 + i] = PST_EG[t][i]; }
+    for (let r = 0; r < 8; r++) { mg[F_PASSED + r] = PASSED_MG[r]; eg[F_PASSED + r] = PASSED_EG[r]; }
+    mg[F_ISO] = -12; eg[F_ISO] = -15; mg[F_DBL] = -8; eg[F_DBL] = -15;
+    mg[F_ROPEN] = 22; eg[F_ROPEN] = 11; mg[F_RSEMI] = 10; eg[F_RSEMI] = 5; mg[F_BPAIR] = 30; eg[F_BPAIR] = 45;
+    [[4, 4], [4, 4], [2, 4], [1, 2]].forEach(([a, b], k) => { mg[F_MOB + k] = a; eg[F_MOB + k] = b; });
+    mg[F_SH1] = 12; mg[F_SH2] = 6; mg[F_SHMISS] = -14; mg[F_KOPEN] = -12; mg[F_KNOTHOME] = -25;
+    eg[F_PKPROX] = 5; mg[F_TEMPO] = 12; eg[F_TEMPO] = 12;
+    return { mg, eg };
+  }
+
+  function loadParams() {
+    let P = null;
+    try {
+      if (typeof module !== 'undefined' && module.exports) P = require('./eval-params.js');
+      else if (root.SHOCKER_PARAMS) P = root.SHOCKER_PARAMS;
+      else if (typeof importScripts === 'function') { importScripts('eval-params.js'); P = root.SHOCKER_PARAMS; }
+    } catch (e) { P = null; }
+    if (!P || !P.mg || P.mg.length !== NF) P = defaultParams();
+    return P;
+  }
+
   // Chebyshev distance & center distance on mailbox squares
   const DIST = new Int8Array(120 * 120);
   const CENTER = new Int8Array(120);
@@ -84,6 +116,15 @@
       this.history = new Int32Array(16 * 120);
       this.pvTable = new Int32Array((MAXPLY + 8) * (MAXPLY + 8));
       this.pvLen = new Int32Array(MAXPLY + 8);
+      const params = loadParams();
+      this.WM = Float64Array.from(params.mg);
+      this.WE = Float64Array.from(params.eg);
+      this.sm = new Float64Array(2); this.se = new Float64Array(2);
+      this.pawnCnt0 = new Int8Array(10); this.pawnCnt1 = new Int8Array(10);
+      this.maxRankB = new Int8Array(10); this.minRankW = new Int8Array(10);
+      this.pawnAtt0 = new Int8Array(120); this.pawnAtt1 = new Int8Array(120);
+      this.pawnList = new Int32Array(64); this.rookList = new Int32Array(40);
+      this.T = null;
       this.style = { botColor: -1, tradeBias: 0, kingAttack: 0, contempt: 0 };
       this.model = null;
       this.userColor = -1;
@@ -131,103 +172,129 @@
     }
 
     // ---------------------------------------------------------------- evaluation
-    evaluate() {
+    /** Add n occurrences of feature f for color c (and record it when tracing for tuning). */
+    add(c, f, n) {
+      this.sm[c] += this.WM[f] * n;
+      this.se[c] += this.WE[f] * n;
+      if (this.T) this.T[c * NF + f] += n;
+    }
+
+    /**
+     * Static evaluation from the side to move's point of view.
+     * T (optional Float64Array(2*NF)) receives the feature counts, for tuning.
+     */
+    evaluate(T) {
       const pos = this.pos, b = pos.board;
-      let mgW = 0, mgB = 0, egW = 0, egB = 0, phase = 0;
-      const pawnCnt = [new Int8Array(10), new Int8Array(10)];
-      const maxRankB = new Int8Array(10).fill(-1); // most advanced (highest rank) black pawn per file
-      const minRankW = new Int8Array(10).fill(8);
-      const pawns = [], rooks = [];
-      let bishopsW = 0, bishopsB = 0, npW = 0, npB = 0;
-      let matW = 0, matB = 0;
+      this.T = T || null;
+      const sm = this.sm, se = this.se;
+      sm[0] = sm[1] = se[0] = se[1] = 0;
+      let phase = 0;
+      const pawnCnt0 = this.pawnCnt0, pawnCnt1 = this.pawnCnt1;
+      pawnCnt0.fill(0); pawnCnt1.fill(0);
+      const maxRankB = this.maxRankB, minRankW = this.minRankW;
+      maxRankB.fill(-1); minRankW.fill(8);
+      const pa0 = this.pawnAtt0, pa1 = this.pawnAtt1;
+      pa0.fill(0); pa1.fill(0);
+      const pawns = this.pawnList; let np = 0;
+      // pass 1: pawns
+      for (let i = 0; i < 64; i++) {
+        const sq = MB64[i], p = b[sq];
+        if (p !== PAWN && p !== (PAWN | 8)) continue;
+        const c = p >> 3, f = (i & 7) + 1, r = 7 - (i >> 3);
+        if (c === WHITE) { pawnCnt0[f]++; if (r < minRankW[f]) minRankW[f] = r; pa0[sq - 9] = 1; pa0[sq - 11] = 1; }
+        else { pawnCnt1[f]++; if (r > maxRankB[f]) maxRankB[f] = r; pa1[sq + 9] = 1; pa1[sq + 11] = 1; }
+        pawns[np++] = sq; pawns[np++] = c; pawns[np++] = f; pawns[np++] = r;
+      }
+      const rooks = this.rookList; let nr = 0;
+      let bishops0 = 0, bishops1 = 0, npW = 0, npB = 0, matW = 0, matB = 0;
+      const k0 = pos.kings[0], k1 = pos.kings[1];
+      // pass 2: all pieces
       for (let i = 0; i < 64; i++) {
         const sq = MB64[i];
         const p = b[sq];
         if (p <= 0) continue;
         const c = p >> 3, t = p & 7;
         const idx = c === WHITE ? i : (i ^ 56);
-        let mg = MG_VAL[t] + PST_MG[t][idx], eg = EG_VAL[t] + PST_EG[t][idx];
+        if (t !== KING) this.add(c, F_MAT + t - 1, 1);
+        this.add(c, F_PST + (t - 1) * 64 + idx, 1);
         phase += PHASE_W[t];
-        const f = (i & 7) + 1, r = 7 - (i >> 3);
-        if (t === PAWN) {
-          pawnCnt[c][f]++;
-          if (c === WHITE) { if (r < minRankW[f]) minRankW[f] = r; } else if (r > maxRankB[f]) maxRankB[f] = r;
-          pawns.push(sq, c, f, r);
-        } else if (t !== KING) {
-          if (c === WHITE) npW += MG_VAL[t]; else npB += MG_VAL[t];
-          if (t === BISHOP) { if (c === WHITE) bishopsW++; else bishopsB++; }
-          if (t === ROOK) rooks.push(sq, c, f);
-          if (t >= BISHOP) {
-            // sliding mobility
-            const dirs = t === BISHOP ? C.B_DIRS : t === ROOK ? C.R_DIRS : C.K_DIRS;
-            let mob = 0;
-            for (let k = 0; k < dirs.length; k++) {
-              const d = dirs[k];
-              let s = sq + d;
-              while (b[s] === 0) { mob++; s += d; }
-              if (b[s] > 0 && (b[s] >> 3) !== c) mob++;
-            }
-            if (t === BISHOP) { mg += (mob - 6) * 4; eg += (mob - 6) * 4; }
-            else if (t === ROOK) { mg += (mob - 7) * 2; eg += (mob - 7) * 4; }
-            else { mg += (mob - 13) * 1; eg += (mob - 13) * 2; }
-          } else if (t === KNIGHT) {
-            let mob = 0;
-            for (let k = 0; k < 8; k++) { const tp = b[sq + C.N_DIRS[k]]; if (tp === 0 || (tp > 0 && (tp >> 3) !== c)) mob++; }
-            mg += (mob - 4) * 4; eg += (mob - 4) * 4;
+        if (t === PAWN || t === KING) continue;
+        if (c === WHITE) { npW += MG_VAL[t]; matW += MG_VAL[t]; } else { npB += MG_VAL[t]; matB += MG_VAL[t]; }
+        const enemyK = c === WHITE ? k1 : k0;
+        const enemyPA = c === WHITE ? pa1 : pa0;
+        if (enemyPA[sq]) this.add(c, F_PTHREAT, 1);
+        let mob = 0, katt = 0;
+        if (t === KNIGHT) {
+          for (let k = 0; k < 8; k++) {
+            const s2 = sq + C.N_DIRS[k], tp = b[s2];
+            if (tp === 0 || (tp > 0 && (tp >> 3) !== c)) { mob++; if (DIST[s2 * 120 + enemyK] <= 1) katt++; }
+          }
+          const rr = c === WHITE ? 7 - (i >> 3) : (i >> 3);
+          if (rr >= 3 && rr <= 5 && (c === WHITE ? pa0[sq] : pa1[sq]) && !enemyPA[sq]) this.add(c, F_OUTPOST, 1);
+        } else {
+          const dirs = t === BISHOP ? C.B_DIRS : t === ROOK ? C.R_DIRS : C.K_DIRS;
+          for (let k = 0; k < dirs.length; k++) {
+            const d = dirs[k];
+            let s2 = sq + d;
+            while (b[s2] === 0) { mob++; if (DIST[s2 * 120 + enemyK] <= 1) katt++; s2 += d; }
+            if (b[s2] > 0 && (b[s2] >> 3) !== c) { mob++; if (DIST[s2 * 120 + enemyK] <= 1) katt++; }
+          }
+          if (t === BISHOP) { if (c === WHITE) bishops0++; else bishops1++; }
+          else if (t === ROOK) {
+            rooks[nr++] = c; rooks[nr++] = (i & 7) + 1;
+            const rr = c === WHITE ? 7 - (i >> 3) : (i >> 3);
+            if (rr === 6) this.add(c, F_ROOK7, 1);
           }
         }
-        if (t !== KING) { if (c === WHITE) matW += MG_VAL[t]; else matB += MG_VAL[t]; }
-        if (c === WHITE) { mgW += mg; egW += eg; } else { mgB += mg; egB += eg; }
+        this.add(c, F_MOB + t - 2, mob);
+        if (katt) this.add(c, F_KATT + t - 2, katt);
       }
       // pawn structure
-      for (let k = 0; k < pawns.length; k += 4) {
-        const c = pawns[k + 1], f = pawns[k + 2], r = pawns[k + 3];
-        const own = pawnCnt[c];
-        let mg = 0, eg = 0;
-        if (own[f - 1] === 0 && own[f + 1] === 0) { mg -= 12; eg -= 15; }
-        if (own[f] > 1) { mg -= 8; eg -= 15; }
+      for (let k = 0; k < np; k += 4) {
+        const sq = pawns[k], c = pawns[k + 1], f = pawns[k + 2], r = pawns[k + 3];
+        const own = c === WHITE ? pawnCnt0 : pawnCnt1;
+        if (own[f - 1] === 0 && own[f + 1] === 0) this.add(c, F_ISO, 1);
+        if (own[f] > 1) this.add(c, F_DBL, 1);
+        if (c === WHITE ? pa0[sq] : pa1[sq]) this.add(c, F_PSUPP, 1);
         let passed;
         if (c === WHITE) passed = maxRankB[f - 1] <= r && maxRankB[f] <= r && maxRankB[f + 1] <= r;
         else passed = minRankW[f - 1] >= r && minRankW[f] >= r && minRankW[f + 1] >= r;
         if (passed) {
           const rr = c === WHITE ? r : 7 - r;
-          mg += PASSED_MG[rr]; eg += PASSED_EG[rr];
-          // king proximity in endgames
-          const sq = pawns[k];
+          this.add(c, F_PASSED + rr, 1);
           const ahead = sq + (c === WHITE ? -10 : 10);
-          eg += (DIST[pos.kings[c ^ 1] * 120 + ahead] - DIST[pos.kings[c] * 120 + ahead]) * 5 * (rr > 3 ? 1 : 0);
+          if (b[ahead] !== 0) this.add(c, F_PBLOCK, 1);
+          if (rr > 3) this.add(c, F_PKPROX, DIST[pos.kings[c ^ 1] * 120 + ahead] - DIST[pos.kings[c] * 120 + ahead]);
         }
-        if (c === WHITE) { mgW += mg; egW += eg; } else { mgB += mg; egB += eg; }
       }
-      // rooks on open files
-      for (let k = 0; k < rooks.length; k += 3) {
-        const c = rooks[k + 1], f = rooks[k + 2];
-        let v = 0;
-        if (pawnCnt[c][f] === 0) v = pawnCnt[c ^ 1][f] === 0 ? 22 : 10;
-        if (c === WHITE) { mgW += v; egW += v >> 1; } else { mgB += v; egB += v >> 1; }
+      for (let k = 0; k < nr; k += 2) {
+        const c = rooks[k], f = rooks[k + 1];
+        const own = c === WHITE ? pawnCnt0 : pawnCnt1, opp = c === WHITE ? pawnCnt1 : pawnCnt0;
+        if (own[f] === 0) this.add(c, opp[f] === 0 ? F_ROPEN : F_RSEMI, 1);
       }
-      if (bishopsW >= 2) { mgW += 30; egW += 45; }
-      if (bishopsB >= 2) { mgB += 30; egB += 45; }
-      // king shelter (middlegame)
+      if (bishops0 >= 2) this.add(0, F_BPAIR, 1);
+      if (bishops1 >= 2) this.add(1, F_BPAIR, 1);
+      // king shelter
       for (let c = 0; c < 2; c++) {
         const ks = pos.kings[c];
         const kr = C.sqRank(ks), kf = C.sqFile(ks);
         const homeRank = c === WHITE ? kr <= 1 : kr >= 6;
-        let sh = 0;
-        if (homeRank) {
-          const fwd = c === WHITE ? -10 : 10;
-          const myPawn = PAWN | (c << 3);
-          for (let df = -1; df <= 1; df++) {
-            if (kf + df < 0 || kf + df > 7) continue;
-            const s1 = ks + df + fwd, s2 = s1 + fwd;
-            if (b[s1] === myPawn) sh += 12; else if (b[s2] === myPawn) sh += 6; else sh -= 14;
-            if (pawnCnt[c][kf + df + 1] === 0 && pawnCnt[c ^ 1][kf + df + 1] === 0) sh -= 12;
-          }
-        } else sh -= 25;
-        if (c === WHITE) mgW += sh; else mgB += sh;
+        if (!homeRank) { this.add(c, F_KNOTHOME, 1); continue; }
+        const fwd = c === WHITE ? -10 : 10;
+        const myPawn = PAWN | (c << 3);
+        const own = c === WHITE ? pawnCnt0 : pawnCnt1, opp = c === WHITE ? pawnCnt1 : pawnCnt0;
+        for (let df = -1; df <= 1; df++) {
+          if (kf + df < 0 || kf + df > 7) continue;
+          const s1 = ks + df + fwd, s2 = s1 + fwd;
+          if (b[s1] === myPawn) this.add(c, F_SH1, 1); else if (b[s2] === myPawn) this.add(c, F_SH2, 1); else this.add(c, F_SHMISS, 1);
+          if (own[kf + df + 1] === 0 && opp[kf + df + 1] === 0) this.add(c, F_KOPEN, 1);
+        }
       }
+      this.add(pos.side, F_TEMPO, 1);
       const ph = Math.min(24, phase);
-      let score = ((mgW - mgB) * ph + (egW - egB) * (24 - ph)) / 24;
+      this.lastPhase = ph;
+      let score = ((sm[0] - sm[1]) * ph + (se[0] - se[1]) * (24 - ph)) / 24;
+      this.lastNonlinear = false;
 
       // mop-up: help convert won endgames (drive the lone king to the edge)
       const diff = matW - matB;
@@ -236,6 +303,7 @@
         const loserK = pos.kings[win ^ 1], winK = pos.kings[win];
         const mop = CENTER[loserK] * 10 + (7 - DIST[winK * 120 + loserK]) * 4;
         score += win === WHITE ? mop : -mop;
+        this.lastNonlinear = true;
       }
 
       // style adjustments from the bot's point of view
@@ -260,9 +328,9 @@
         score += sgn * adj;
       }
 
-      if (pawnCnt[0].every((x) => x === 0) && pawnCnt[1].every((x) => x === 0) && Math.abs(diff) < 400) score /= 4;
+      if (np === 0 && Math.abs(diff) < 400) { score /= 4; this.lastNonlinear = true; }
 
-      let v = (pos.side === WHITE ? score : -score) + 12;
+      let v = (pos.side === WHITE ? score : -score);
       if (this.noise) {
         const h = Math.imul(pos.hlo ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
         v += (h % (2 * this.noise + 1)) - this.noise;
@@ -605,7 +673,7 @@
     };
   }
 
-  const api = { Engine, MATE, INF };
+  const api = { Engine, MATE, INF, NF, defaultParams, FEATURES: { F_MAT, F_PST, F_PASSED, F_TEMPO, F_MOB, F_KATT } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ShockerEngine = api;
 })(typeof self !== 'undefined' ? self : this);
