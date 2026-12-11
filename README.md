@@ -58,7 +58,30 @@ The **Habits** tab shows all of this: charts of where you lose accuracy, your mo
 
 ## Strength
 
-The engine is written from scratch in JavaScript and runs in Web Workers. It uses iterative-deepening PVS alpha-beta with a transposition table, quiescence search, null-move pruning, late-move reductions, killer and history move ordering, and a tapered evaluation (material, piece-square tables, mobility, pawn structure, passed pawns, king shelter, endgame mop-up). It searches roughly 1 million positions per second, reaching about 12–14 ply in the middlegame at the top level.
+The engine is written from scratch in JavaScript and runs in Web Workers. It uses iterative-deepening PVS alpha-beta with a transposition table, quiescence search with check evasions, null-move pruning, log-scaled late-move reductions, late-move and SEE pruning, internal iterative reduction, and killer and history move ordering. It searches roughly 0.8 million positions per second.
+
+### Trained against Stockfish
+
+The evaluation is a weighted set of 422 features (each with a middlegame and an endgame weight). It was **trained using Stockfish 16 as a teacher**: about 117,000 quiet positions from self-play were labelled with Stockfish's evaluation, and the weights were fitted so our evaluation predicts the same winning chances (`tools/gen-data.js`, `tools/label.js`, `tools/tune.js`). Every change was kept only if it won an A/B match against the previous version (`tools/selfplay.js`):
+
+| Change | A/B result |
+|---|---|
+| Search upgrades (LMR table, pruning, SEE ordering, qsearch evasions) | +50 Elo |
+| Evaluation trained on Stockfish labels | +44 Elo |
+| Speed (allocation-free SEE, evaluation cache, +29% nodes/sec) | +76 Elo |
+| Countermoves + qsearch TT cutoffs; more aggressive null move | lost; reverted |
+
+Measured against Stockfish 16's strength-limited mode (`UCI_Elo`), 200 ms per move, using `tools/match.js`:
+
+| Opponent | Before training | After training |
+|---|---|---|
+| Stockfish limited to 2300 | 66% | **70%** (37W 4D 15L) |
+| Stockfish limited to 2500–2600 | 23% (vs 2600) | **43%** (vs 2500) |
+| Stockfish limited to 2700 | — | **30%** (14W 6D 36L) |
+| Stockfish limited to 2900 | 2% | 4% |
+| **Full-strength Stockfish** | — | **0 of 8** |
+
+That puts Shocker at roughly **2450–2550 on Stockfish's limited-strength scale**, about 100 points stronger than before training. It does **not** beat full-strength Stockfish, which plays at around 3500 with a neural-network evaluation. Closing a gap of about 1000 Elo would need a neural-network evaluation of our own and far more compute than a single training session.
 
 ### Adaptive difficulty (default)
 
@@ -111,6 +134,10 @@ tests/
   model.test.js        the bot steers into a user's known blunder only with the model on
   learning.test.js     full loop: scripted player with habits → profile → bot exploits
   ladder.test.js       adaptive strength ladder: higher ratings beat lower ones
+tools/
+  match.js             match vs Stockfish (UCI)       selfplay.js   A/B match between engine builds
+  gen-data.js          training positions             label.js      Stockfish labels
+  tune.js              fits the evaluation weights to Stockfish's evaluations
   test_server.py       server and storage
   e2e.test.js          Playwright: real clicks/drags, coaching, review, habits, drills, persistence
 ```
