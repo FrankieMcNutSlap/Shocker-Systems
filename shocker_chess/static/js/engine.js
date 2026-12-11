@@ -119,6 +119,7 @@
       this.scoreBuf = new Int32Array(256 * (MAXPLY + 8));
       this.killers = new Int32Array((MAXPLY + 8) * 2);
       this.quietBuf = new Int32Array((MAXPLY + 8) * 64);
+      this.counter = new Int32Array(16 * 120);
       this.history = new Int32Array(16 * 120);
       this.pvTable = new Int32Array((MAXPLY + 8) * (MAXPLY + 8));
       this.pvLen = new Int32Array(MAXPLY + 8);
@@ -375,6 +376,7 @@
     orderMoves(start, end, ttMove, ply) {
       const b = this.pos.board, mb = this.moveBuf, sb = this.scoreBuf;
       const k1 = this.killers[ply * 2], k2 = this.killers[ply * 2 + 1];
+      const cm = this.counterMove();
       for (let i = start; i < end; i++) {
         const m = mb[i];
         let s;
@@ -387,9 +389,20 @@
         } else if ((m >> 14) & 7) s = 950000 + ((m >> 14) & 7);
         else if (m === k1) s = 900000;
         else if (m === k2) s = 890000;
+        else if (m === cm) s = 880000;
         else s = this.history[b[m & 127] * 120 + ((m >> 7) & 127)];
         sb[i] = s;
       }
+    }
+
+    /** Countermove for the opponent's last move (0 if none). */
+    counterMove() {
+      const pos = this.pos;
+      if (!pos.sp) return 0;
+      const pm = pos.uMove[pos.sp - 1];
+      if (!pm) return 0;
+      const to = (pm >> 7) & 127;
+      return this.counter[pos.board[to] * 120 + to];
     }
 
     pick(i, end) {
@@ -408,6 +421,14 @@
       if ((this.nodes & 2047) === 0) this.checkTime();
       if (this.stop) return 0;
       const pos = this.pos, b = pos.board;
+      const ti = pos.hlo & TT_MASK;
+      if (this.ttFlag[ti] && this.ttLo[ti] === pos.hlo && this.ttHi[ti] === pos.hhi && beta - alpha === 1) {
+        let ts = this.ttScore[ti];
+        if (Math.abs(ts) < MATE - 1000) {
+          const f = this.ttFlag[ti];
+          if (f === TT_EXACT || (f === TT_LOWER && ts >= beta) || (f === TT_UPPER && ts <= alpha)) return ts;
+        }
+      }
       const inCheck = ply < MAXPLY - 1 && pos.inCheck();
       const stand = inCheck ? -MATE + ply : this.evaluate();
       if (ply >= MAXPLY) return stand;
@@ -588,6 +609,7 @@
             if (v >= beta) {
               if (quiet) {
                 if (this.killers[ply * 2] !== m) { this.killers[ply * 2 + 1] = this.killers[ply * 2]; this.killers[ply * 2] = m; }
+                if (pos.sp && pos.uMove[pos.sp - 1]) { const pto = (pos.uMove[pos.sp - 1] >> 7) & 127; this.counter[pos.board[pto] * 120 + pto] = m; }
                 const bonus = Math.min(1600, depth * depth * 16);
                 const b0 = pos.board;
                 for (let q = 0; q < nQuiet; q++) {
@@ -645,6 +667,7 @@
       this.deadline = start + timeMs;
       const maxDepth = Math.min(opts.maxDepth || 64, MAXPLY - 10);
       this.killers.fill(0);
+      this.counter.fill(0);
       for (let j = 0; j < this.history.length; j++) this.history[j] >>= 1;
 
       const legal = pos.legalMoves();
