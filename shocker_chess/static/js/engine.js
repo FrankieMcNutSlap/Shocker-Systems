@@ -98,6 +98,10 @@
     }
   }
 
+  // late-move reduction table [depth][moveNumber]
+  const LMR = new Int8Array(64 * 64);
+  for (let d = 1; d < 64; d++) for (let n = 1; n < 64; n++) LMR[d * 64 + n] = Math.floor(0.75 + Math.log(d) * Math.log(n) / 2.25);
+
   const TT_BITS = 20, TT_SIZE = 1 << TT_BITS, TT_MASK = TT_SIZE - 1;
   const TT_EXACT = 1, TT_LOWER = 2, TT_UPPER = 3;
 
@@ -113,6 +117,7 @@
       this.moveBuf = new Int32Array(256 * (MAXPLY + 8));
       this.scoreBuf = new Int32Array(256 * (MAXPLY + 8));
       this.killers = new Int32Array((MAXPLY + 8) * 2);
+      this.quietBuf = new Int32Array((MAXPLY + 8) * 64);
       this.history = new Int32Array(16 * 120);
       this.pvTable = new Int32Array((MAXPLY + 8) * (MAXPLY + 8));
       this.pvLen = new Int32Array(MAXPLY + 8);
@@ -362,8 +367,9 @@
         if (m === ttMove) s = 2000000;
         else if (m & (C.FL_CAP << 17)) {
           const victim = (m >>> 17) & C.FL_EP ? PAWN : (b[(m >> 7) & 127] & 7);
-          s = 1000000 + SEE_VAL[victim] * 10 - (b[m & 127] & 7);
-          if ((m >> 14) & 7) s += 5000;
+          const attacker = b[m & 127] & 7;
+          if (!((m >> 14) & 7) && SEE_VAL[attacker] > SEE_VAL[victim] && C.see(this.pos, m) < 0) s = -200000 + SEE_VAL[victim] * 10 - attacker;
+          else s = 1000000 + SEE_VAL[victim] * 10 - attacker + (((m >> 14) & 7) ? 5000 : 0);
         } else if ((m >> 14) & 7) s = 950000 + ((m >> 14) & 7);
         else if (m === k1) s = 900000;
         else if (m === k2) s = 890000;
@@ -387,17 +393,32 @@
       this.nodes++;
       if ((this.nodes & 2047) === 0) this.checkTime();
       if (this.stop) return 0;
-      const stand = this.evaluate();
-      if (ply >= MAXPLY) return stand;
-      if (stand >= beta) return stand;
-      if (stand > alpha) alpha = stand;
       const pos = this.pos, b = pos.board;
+      const inCheck = ply < MAXPLY - 1 && pos.inCheck();
+      const stand = inCheck ? -MATE + ply : this.evaluate();
+      if (ply >= MAXPLY) return stand;
+      if (!inCheck) {
+        if (stand >= beta) return stand;
+        if (stand > alpha) alpha = stand;
+      }
       const start = ply * 256;
-      const end = pos.gen(this.moveBuf, start, true);
+      const end = pos.gen(this.moveBuf, start, !inCheck);
       this.orderMoves(start, end, 0, ply);
       const us = pos.side;
+      let best = inCheck ? -MATE + ply : alpha;
       for (let i = start; i < end; i++) {
         const m = this.pick(i, end);
+        if (inCheck) {
+          pos.make(m);
+          if (pos.isAttacked(pos.kings[us], us ^ 1)) { pos.unmake(); continue; }
+          const v = -this.qsearch(-beta, -alpha, ply + 1);
+          pos.unmake();
+          if (this.stop) return 0;
+          if (v > best) best = v;
+          if (v >= beta) return v;
+          if (v > alpha) alpha = v;
+          continue;
+        }
         const fl = m >>> 17;
         const victim = fl & C.FL_EP ? PAWN : (b[(m >> 7) & 127] & 7);
         const promo = (m >> 14) & 7;
@@ -411,7 +432,7 @@
         if (v >= beta) return v;
         if (v > alpha) alpha = v;
       }
-      return alpha;
+      return inCheck ? best : alpha;
     }
 
     negamax(depth, alpha, beta, ply, nullOk) {
@@ -479,6 +500,9 @@
         }
       }
 
+      // internal iterative reduction: no hash move means this node was never searched well
+      if (!ttMove && depth >= 4) depth--;
+
       let ev = 0;
       if (!inCheck && !pvNode) {
         ev = this.evaluate();
@@ -502,22 +526,35 @@
       const us = pos.side;
       let best = -INF, bestMove = 0, legal = 0;
       const origAlpha = alpha;
+      const quietsTried = this.quietBuf.subarray(ply * 64, ply * 64 + 64);
+      let nQuiet = 0;
       for (let i = start; i < end; i++) {
         const m = this.pick(i, end);
         const quiet = !(m & (C.FL_CAP << 17)) && !((m >> 14) & 7);
+        const ordScore = this.scoreBuf[i];
         pos.make(m);
         if (pos.isAttacked(pos.kings[us], us ^ 1)) { pos.unmake(); continue; }
         legal++;
         this.pvLen[ply + 1] = ply + 1;
         const givesCheck = pos.inCheck();
-        if (futile && quiet && legal > 1 && !givesCheck) { pos.unmake(); continue; }
+        if (legal > 1 && !inCheck && !givesCheck && best > -MATE + 1000) {
+          if (futile && quiet) { pos.unmake(); continue; }
+          // late move pruning: at low depth, very late quiet moves are almost never best
+          if (!pvNode && quiet && depth <= 3 && legal > 4 + depth * depth * 2) { pos.unmake(); continue; }
+          // SEE pruning: losing captures at low depth
+          if (!pvNode && !quiet && depth <= 3 && ordScore < 0) { pos.unmake(); continue; }
+        }
+        if (quiet && nQuiet < 64) quietsTried[nQuiet++] = m;
         let v;
         if (legal === 1) v = -this.negamax(depth - 1, -beta, -alpha, ply + 1, true);
         else {
           let R = 0;
-          if (depth >= 3 && legal > 3 && quiet && !inCheck && !givesCheck) {
-            R = 1 + (legal > 8 ? 1 : 0) + (pvNode ? 0 : 1);
+          if (depth >= 3 && legal > 2 && quiet && !inCheck && !givesCheck) {
+            R = LMR[Math.min(depth, 63) * 64 + Math.min(legal, 63)];
+            if (pvNode) R--;
+            if (m === this.killers[ply * 2] || m === this.killers[ply * 2 + 1]) R--;
             if (R > depth - 2) R = depth - 2;
+            if (R < 0) R = 0;
           }
           v = -this.negamax(depth - 1 - R, -alpha - 1, -alpha, ply + 1, true);
           if (v > alpha && R) v = -this.negamax(depth - 1, -alpha - 1, -alpha, ply + 1, true);
@@ -537,9 +574,14 @@
             if (v >= beta) {
               if (quiet) {
                 if (this.killers[ply * 2] !== m) { this.killers[ply * 2 + 1] = this.killers[ply * 2]; this.killers[ply * 2] = m; }
-                const hi = pos.board[m & 127] * 120 + ((m >> 7) & 127);
-                this.history[hi] += depth * depth;
-                if (this.history[hi] > 800000) for (let j = 0; j < this.history.length; j++) this.history[j] >>= 1;
+                const bonus = Math.min(1600, depth * depth * 16);
+                const b0 = pos.board;
+                for (let q = 0; q < nQuiet; q++) {
+                  const qm = quietsTried[q];
+                  const hi = b0[qm & 127] * 120 + ((qm >> 7) & 127);
+                  const delta = qm === m ? bonus : -bonus;
+                  this.history[hi] += delta - Math.trunc(this.history[hi] * Math.abs(delta) / 16384);
+                }
               }
               break;
             }
@@ -588,7 +630,7 @@
       this.deadline = start + timeMs;
       const maxDepth = Math.min(opts.maxDepth || 64, MAXPLY - 10);
       this.killers.fill(0);
-      for (let j = 0; j < this.history.length; j++) this.history[j] >>= 3;
+      for (let j = 0; j < this.history.length; j++) this.history[j] >>= 1;
 
       const legal = pos.legalMoves();
       if (legal.length === 0) return { best: null, score: pos.inCheck() ? -MATE : 0, mate: pos.inCheck() ? 0 : null, pv: [], depth: 0, nodes: 0, timeMs: 0 };
