@@ -521,10 +521,10 @@
       if (!inCheck && !pvNode) {
         ev = this.evaluate();
         // reverse futility pruning
-        if (depth <= 3 && ev - 110 * depth >= beta && Math.abs(beta) < MATE - 1000) return ev;
+        if (depth <= 6 && ev - 90 * depth >= beta && Math.abs(beta) < MATE - 1000) return ev;
         // null move pruning
         if (nullOk && depth >= 3 && ev >= beta && this.hasNonPawn(pos.side)) {
-          const R = depth > 6 ? 3 : 2;
+          const R = Math.min(depth - 1, 3 + (depth >> 2) + Math.min(3, ((ev - beta) / 200) | 0));
           pos.makeNull();
           const v = -this.negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false);
           pos.unmakeNull();
