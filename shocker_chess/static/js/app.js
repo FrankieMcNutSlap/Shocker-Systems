@@ -141,11 +141,16 @@
     app.board.setMarks({});
     $('botSub').textContent = levelText();
     $('userSub').textContent = userColor === C.WHITE ? 'White' : 'Black';
-    await configureBot(userColor);
-    await app.coach.config({ style: { botColor: -1, tradeBias: 0, kingAttack: 0, contempt: 0 }, userColor: -1, model: [] });
+    // Config messages are posted right away and the workers handle messages in order,
+    // so the user can move while the (fresh) workers are still starting up.
+    const g = app.game;
+    const ready = Promise.all([
+      configureBot(userColor),
+      app.coach.config({ style: { botColor: -1, tradeBias: 0, kingAttack: 0, contempt: 0 }, userColor: -1, model: [] }),
+    ]).catch(() => {});
     showTab('play');
     updateAll();
-    if (userColor === C.BLACK) botMove(); else userTurn();
+    if (userColor === C.BLACK) { await ready; if (app.game === g) botMove(); } else userTurn();
   }
 
   function setStatus(text) { $('gameStatus').textContent = text; }

@@ -10,7 +10,9 @@ const A = new (require(path.resolve(arg('a'))).Engine)();
 const B = new (require(path.resolve(arg('b'))).Engine)();
 const MS = +arg('ms', 100), GAMES = +arg('games', 56), OFFSET = +arg('offset', 0), PLIES = +arg('plies', 8);
 const NODES = +arg('nodes', 0);
-const openings = Book.LINES.map(([, l]) => l.split(' ').slice(0, PLIES));
+const OPEN = arg('openings', null);
+const openings = OPEN ? require('fs').readFileSync(OPEN, 'utf8').split('\n').filter(Boolean).map((l) => l.trim().split(/\s+/))
+  : Book.LINES.map(([, l]) => l.split(' ').slice(0, PLIES));
 let w = 0, d = 0, l = 0;
 for (let g = 0; g < GAMES; g++) {
   const idx = g + OFFSET;
