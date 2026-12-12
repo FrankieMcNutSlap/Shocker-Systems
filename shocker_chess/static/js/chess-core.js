@@ -79,6 +79,7 @@
       this.kings = new Int32Array(2);
       this.uMove = new Int32Array(STACK);
       this.uCap = new Int32Array(STACK);
+      this.uPc = new Int8Array(STACK); // moved piece, for incremental evaluators
       this.uCastle = new Int32Array(STACK);
       this.uEp = new Int32Array(STACK);
       this.uHalf = new Int32Array(STACK);
@@ -316,7 +317,7 @@
       const us = this.side;
       const piece = b[from];
       const i = this.sp++;
-      this.uMove[i] = m; this.uCastle[i] = this.castle; this.uEp[i] = this.ep;
+      this.uMove[i] = m; this.uCastle[i] = this.castle; this.uEp[i] = this.ep; this.uPc[i] = piece;
       this.uHalf[i] = this.half; this.uLo[i] = this.hlo; this.uHi[i] = this.hhi;
       let lo = this.hlo, hi = this.hhi;
       if (this.ep) { lo ^= Z_EP_LO[this.ep]; hi ^= Z_EP_HI[this.ep]; }

@@ -12,6 +12,9 @@ const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ?
 const ELO = arg('elo', null), SKILL = arg('skill', null), MS = +arg('ms', 300), SFMS = +arg('sfms', MS);
 const GAMES = +arg('games', 56), SF = arg('sf', '/usr/games/stockfish'), PLIES = +arg('plies', 8);
 const OFFSET = +arg('offset', 0);
+const SFNODES = arg('sfnodes', null), NODES = arg('nodes', null), PGN = arg('pgn', null);
+const fs = require('fs');
+const P = require('../shocker_chess/static/js/profile.js');
 
 class UCI {
   constructor(bin) {
@@ -28,13 +31,13 @@ class UCI {
   send(s) { this.p.stdin.write(s + '\n'); }
   wait(re) { return new Promise((resolve) => this.waiters.push({ test: (l) => re.test(l), resolve })); }
   async init(opts) {
-    this.send('uci'); await this.wait(/^uciok/);
+    this.send('uci'); this.name = (await Promise.all([this.wait(/^id name/), this.wait(/^uciok/)]))[0].slice(8);
     for (const [k, v] of Object.entries(opts)) this.send(`setoption name ${k} value ${v}`);
     this.send('isready'); await this.wait(/^readyok/);
   }
   async best(moves, ms) {
     this.send('position startpos' + (moves.length ? ' moves ' + moves.join(' ') : ''));
-    this.send('go movetime ' + ms);
+    this.send(SFNODES ? 'go nodes ' + SFNODES : 'go movetime ' + ms);
     const l = await this.wait(/^bestmove/);
     return l.split(/\s+/)[1];
   }
@@ -49,15 +52,15 @@ async function playGame(sf, eng, opening, shockerWhite) {
   let lostStreak = 0;
   while (true) {
     const st = p.status();
-    if (st.over) return { result: st.result, reason: st.reason, plies: moves.length };
-    if (moves.length >= 300) return { result: '1/2-1/2', reason: 'move cap', plies: moves.length };
+    if (st.over) return { result: st.result, reason: st.reason, plies: moves.length, moves };
+    if (moves.length >= 300) return { result: '1/2-1/2', reason: 'move cap', plies: moves.length, moves };
     const shockerToMove = (p.side === C.WHITE) === shockerWhite;
     let u;
     if (shockerToMove) {
-      const r = eng.go({ moves, timeMs: MS });
+      const r = eng.go(NODES ? { moves, timeMs: 1e9, nodeLimit: +NODES } : { moves, timeMs: MS });
       u = r.best;
       lostStreak = r.score < -900 ? lostStreak + 1 : 0;
-      if (lostStreak >= 4) return { result: shockerWhite ? '0-1' : '1-0', reason: 'adjudicated', plies: moves.length };
+      if (lostStreak >= 4) return { result: shockerWhite ? '0-1' : '1-0', reason: 'adjudicated', plies: moves.length, moves };
     } else u = await sf.best(moves, SFMS);
     const m = p.uciToMove(u);
     if (!m) throw new Error('illegal move ' + u + ' at ' + p.fen());
@@ -81,10 +84,20 @@ async function playGame(sf, eng, opening, shockerWhite) {
     const r = await playGame(sf, eng, op, white);
     const s = r.result === '1/2-1/2' ? 0.5 : (r.result === '1-0') === white ? 1 : 0;
     score += s; if (s === 1) w++; else if (s === 0) l++; else d++;
+    if (PGN) {
+      const sfTag = sf.name + (SFNODES ? ` (${SFNODES} nodes/move)` : ` (${SFMS} ms/move)`) + (ELO ? ` UCI_Elo ${ELO}` : '');
+      const meTag = 'Shocker' + (NODES ? ` (${NODES} nodes/move)` : ` (${MS} ms/move)`);
+      let pg = P.toPgn({ date: Date.now(), userColor: white ? C.BLACK : C.WHITE, moves: r.moves, result: r.result });
+      pg = pg.replace('[White "' + (white ? 'Shocker' : 'You') + '"]', '[White "' + (white ? meTag : sfTag) + '"]')
+             .replace('[Black "' + (white ? 'You' : 'Shocker') + '"]', '[Black "' + (white ? sfTag : meTag) + '"]')
+             .replace('[Event "Shocker Chess"]', '[Event "Shocker vs Stockfish"]')
+             .replace('[Site "Local"]', `[Site "Local"]\n[Round "${idx + 1}"]\n[Termination "${r.reason}"]`);
+      fs.appendFileSync(PGN, pg + '\n');
+    }
     if (process.env.VERBOSE) console.log(`game ${g + 1}: ${white ? 'W' : 'B'} ${r.result} ${r.reason} ${r.plies}`);
   }
   sf.quit();
   const pct = score / GAMES;
   const diff = pct <= 0 ? -800 : pct >= 1 ? 800 : -400 * Math.log10(1 / pct - 1);
-  console.log(JSON.stringify({ opponent: ELO ? 'SF Elo ' + ELO : 'SF skill ' + SKILL, ms: MS, games: GAMES, w, d, l, score: pct.toFixed(3), eloDiff: Math.round(diff) }));
+  console.log(JSON.stringify({ opponent: (sf.name || 'SF') + (ELO ? ' Elo ' + ELO : SKILL != null ? ' skill ' + SKILL : ' full') + (SFNODES ? ' nodes ' + SFNODES : ''), nodes: NODES, ms: MS, games: GAMES, w, d, l, score: pct.toFixed(3), eloDiff: Math.round(diff) }));
 })();
