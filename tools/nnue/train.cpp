@@ -18,18 +18,24 @@
 
 static const int NIN = 768, NB = 8;
 static const float SCALE = 400.0f;
-struct Sample { uint16_t f[2][32]; uint8_t n, stm, bucket; float target; };
+struct Sample { uint16_t f[2][32]; uint8_t n, stm, bucket; float target, base; };
 
 static int H = 256;
 static float LAMBDA = 0.7f;
 
+static bool RESIDUAL = false;
 static bool parse(const std::string &line, Sample &s) {
-  size_t a = line.find(';');
-  if (a == std::string::npos) return false;
-  size_t b = line.find(';', a + 1);
-  float cp = atof(line.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1).c_str());
-  float res = -1;
-  if (b != std::string::npos) res = atof(line.substr(b + 1).c_str());
+  // fields: fen ; cp ; [result (-1 = unknown)] ; [classic eval cp, residual mode]
+  std::vector<std::string> fld;
+  size_t st = 0, p;
+  while ((p = line.find(';', st)) != std::string::npos) { fld.push_back(line.substr(st, p - st)); st = p + 1; }
+  fld.push_back(line.substr(st));
+  if (fld.size() < 2) return false;
+  size_t a = fld[0].size();
+  float cp = atof(fld[1].c_str());
+  float res = fld.size() > 2 ? atof(fld[2].c_str()) : -1;
+  float base = 0;
+  if (RESIDUAL) { if (fld.size() < 4) return false; base = atof(fld[3].c_str()); }
   if (fabsf(cp) > 2500) return false;
   int sq = 0, n = 0, nonking = 0;
   size_t i = 0;
@@ -54,6 +60,7 @@ static bool parse(const std::string &line, Sample &s) {
   float t = 1.0f / (1.0f + expf(-cp / SCALE));
   if (res >= 0) t = LAMBDA * t + (1 - LAMBDA) * res;
   s.target = s.stm ? 1 - t : t;
+  s.base = (s.stm ? -base : base) / SCALE;
   return true;
 }
 
@@ -83,7 +90,7 @@ static float run(const Net &net, const Sample &s, Net *g) {
   }
   const float *a0 = acc[s.stm], *a1 = acc[s.stm ^ 1];
   const float *w2 = &net.w2[(size_t)s.bucket * 2 * H];
-  float o = net.b2[s.bucket];
+  float o = net.b2[s.bucket] + s.base;
   for (int j = 0; j < H; j++) o += w2[j] * crelu(a0[j]) + w2[H + j] * crelu(a1[j]);
   float pr = 1.0f / (1.0f + expf(-o));
   float err = pr - s.target;
@@ -128,8 +135,8 @@ struct Adam {
 
 static void save(const Net &n, const char *path) {
   FILE *f = fopen(path, "wb");
-  int32_t hdr[3] = {0x53484b4e, H, NB};
-  fwrite(hdr, 4, 3, f);
+  int32_t hdr[4] = {0x53484b4f, H, NB, RESIDUAL ? 1 : 0};
+  fwrite(hdr, 4, 4, f);
   fwrite(n.w1.data(), 4, n.w1.size(), f);
   fwrite(n.b1.data(), 4, n.b1.size(), f);
   fwrite(n.w2.data(), 4, n.w2.size(), f);
@@ -150,6 +157,7 @@ int main(int argc, char **argv) {
     else if (a == "--lr") lr = atof(argv[++i]);
     else if (a == "--batch") batch = atoi(argv[++i]);
     else if (a == "--lambda") LAMBDA = atof(argv[++i]);
+    else if (a == "--residual") RESIDUAL = true;
     else files.push_back(a);
   }
   std::vector<Sample> data;
@@ -169,6 +177,7 @@ int main(int argc, char **argv) {
   fprintf(stderr, "train %zu  val %zu  hidden %d  lambda %.2f\n", data.size(), val.size(), H, LAMBDA);
 
   Net net; net.init(H, 7);
+  if (RESIDUAL) for (auto &x : net.w2) x *= 0.05f;
   int T = omp_get_max_threads();
   std::vector<Net> grads(T);
   Net gsum; gsum.init(H, 1);

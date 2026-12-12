@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Match Shocker's engine against Stockfish (UCI).  Usage:
 //   node tools/match.js --elo 1800 --ms 300 --games 56 [--sf /usr/games/stockfish] [--skill N]
-// Openings: the first 8 plies of each book line, played with both colors.
+//   [--sfnodes N]  Stockfish searches N nodes per move instead of --sfms milliseconds
+//   [--nodes N]    Shocker searches N nodes per move instead of --ms milliseconds
+//   [--openings f] one opening per line (UCI moves); default: first --plies plies of each book line
+//   [--pgn f]      append every game to a PGN file
+// Each opening is played with both colors.
 const { spawn } = require('child_process');
 const path = require('path');
 const C = require('../shocker_chess/static/js/chess-core.js');
@@ -75,7 +79,9 @@ async function playGame(sf, eng, opening, shockerWhite) {
   if (SKILL != null) opts['Skill Level'] = SKILL;
   await sf.init(opts);
   const eng = new Engine();
-  const openings = Book.LINES.map(([, l]) => l.split(' ').slice(0, PLIES));
+  const OPEN = arg('openings', null);
+  const openings = OPEN ? fs.readFileSync(OPEN, 'utf8').split('\n').filter(Boolean).map((l) => l.trim().split(/\s+/))
+    : Book.LINES.map(([, l]) => l.split(' ').slice(0, PLIES));
   let score = 0, w = 0, d = 0, l = 0;
   for (let g = 0; g < GAMES; g++) {
     const idx = g + OFFSET;

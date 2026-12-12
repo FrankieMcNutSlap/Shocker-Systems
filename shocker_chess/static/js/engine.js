@@ -113,7 +113,7 @@
     const all = decodeF32(N.data), H = N.hidden, NB = N.buckets;
     let o = 0;
     const take = (n) => { const a = all.subarray(o, o + n); o += n; return a; };
-    const net = { H, NB, scale: N.scale || 400, w1: take(768 * H), b1: take(H), w2: take(NB * 2 * H), b2: take(NB) };
+    const net = { H, NB, residual: !!N.residual, scale: N.scale || 400, w1: take(768 * H), b1: take(H), w2: take(NB * 2 * H), b2: take(NB) };
     if (o !== all.length) return null;
     return net;
   }
@@ -247,6 +247,10 @@
 
     evaluateFull(T) {
       if (this.nn && !T) return this.evaluateNN();
+      return this.evaluateClassic(T);
+    }
+
+    evaluateClassic(T) {
       const pos = this.pos, b = pos.board;
       this.T = T || null;
       const sm = this.sm, se = this.se;
@@ -477,7 +481,35 @@
 
     evaluateNN() {
       const pos = this.pos;
+      if (this.nn.residual) {
+        // classic evaluation plus the network's learned correction
+        const nz = this.noise;
+        this.noise = 0;
+        let r = this.evaluateClassic(null) + this.nnScore();
+        this.noise = nz;
+        if (nz) {
+          const h = Math.imul(pos.hlo ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+          r += (h % (2 * nz + 1)) - nz;
+        }
+        return r | 0;
+      }
       let v = this.nnScore();
+      if (pos.count <= 6) {
+        // mop-up: against a bare king, drive it to the edge and bring our king closer
+        const b = pos.board;
+        let n0 = 0, n1 = 0, m0 = 0, m1 = 0;
+        for (let i = 0; i < 64; i++) {
+          const p = b[MB64[i]];
+          if (p <= 0 || (p & 7) === KING) continue;
+          if (p >> 3) { n1++; m1 += MG_VAL[p & 7]; } else { n0++; m0 += MG_VAL[p & 7]; }
+        }
+        const win = n1 === 0 && m0 >= 500 ? WHITE : n0 === 0 && m1 >= 500 ? BLACK : -1;
+        if (win >= 0) {
+          const lk = pos.kings[win ^ 1], wk = pos.kings[win];
+          const mop = 200 + CENTER[lk] * 20 + (7 - DIST[wk * 120 + lk]) * 8;
+          v += pos.side === win ? mop : -mop;
+        }
+      }
       const st = this.style;
       if ((st.botColor === WHITE || st.botColor === BLACK) && (st.tradeBias || st.kingAttack)) {
         const b = pos.board;

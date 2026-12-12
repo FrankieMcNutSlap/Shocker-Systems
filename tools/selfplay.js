@@ -26,7 +26,7 @@ for (let g = 0; g < GAMES; g++) {
     if (moves.length >= 300) { result = '1/2-1/2'; break; }
     const aToMove = (p.side === C.WHITE) === aWhite;
     const eng = aToMove ? A : B;
-    const r = eng.go({ moves, timeMs: MS, nodeLimit: NODES || 0, maxDepth: NODES ? 64 : undefined });
+    const r = eng.go({ moves, timeMs: NODES ? 1e9 : MS, nodeLimit: NODES || 0, maxDepth: NODES ? 64 : undefined });
     // adjudicate when the mover sees itself lost for 4 moves in a row
     const k = aToMove ? 0 : 1;
     adj[k] = r.score < -1000 ? adj[k] + 1 : 0;
@@ -34,6 +34,7 @@ for (let g = 0; g < GAMES; g++) {
     p.make(p.uciToMove(r.best)); moves.push(r.best);
   }
   const s = result === '1/2-1/2' ? 0.5 : (result === '1-0') === aWhite ? 1 : 0;
+  if (process.env.VERBOSE) console.error('game', idx, 'A ' + (aWhite ? 'white' : 'black'), result, moves.length);
   if (s === 1) w++; else if (s === 0) l++; else d++;
 }
 const pct = (w + d / 2) / GAMES;
