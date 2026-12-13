@@ -64,8 +64,8 @@ The engine is written from scratch in JavaScript and runs in Web Workers. It use
 
 Shocker's evaluation is a small **neural network** (NNUE-style), trained with the latest Stockfish as the teacher:
 
-- **Network:** 768 piece-square inputs, seen from both sides → 64 hidden units (clipped ReLU) → one of 8 outputs chosen by how much material is left. It is updated incrementally as moves are made and unmade, so it costs about the same as the old hand-written evaluation.
-- **Data:** about 2.5 million quiet positions from Stockfish self-play (Stockfish dev build of 2026-12-12 with its official network), each scored by a depth-10 Stockfish search (`tools/sfgen.js`).
+- **Network:** 768 piece-square inputs, seen from both sides → 256 hidden units (clipped ReLU) → one of 8 outputs chosen by how much material is left. It is updated incrementally as moves are made and unmade, using a small WebAssembly SIMD kernel (int16 arithmetic, 8 lanes at a time; `tools/nnue/simd.wat`). A plain JavaScript path is the fallback.
+- **Data:** about 3.4 million quiet positions from Stockfish self-play (Stockfish dev build of 2026-12-12 with its official network), each scored by a depth-10 Stockfish search (`tools/sfgen.js`).
 - **Training:** a C++ trainer fits the network so its scores predict the same winning chances as Stockfish's (`tools/nnue/train.cpp`; `tools/nnue/export.js` writes `static/js/nnue-net.js`).
 - The original 422-feature evaluation, itself tuned on Stockfish 16 labels (`tools/gen-data.js`, `tools/label.js`, `tools/tune.js`), is the fallback if the network file is missing.
 
@@ -76,37 +76,35 @@ Every change was kept only if it won an A/B match against the previous version (
 | Search upgrades (LMR table, pruning, SEE ordering, qsearch evasions) | +50 Elo |
 | Feature evaluation trained on Stockfish labels | +44 Elo |
 | Speed (allocation-free SEE, evaluation cache, +29% nodes/sec) | +76 Elo |
-| **Neural-network evaluation** (vs the trained feature evaluation) | **+152 Elo** at equal nodes, **+89 Elo** at 100 ms/move |
+| **Neural-network evaluation**, 64 units (vs the trained feature evaluation) | **+152 Elo** at equal nodes, **+89 Elo** at 100 ms/move |
+| WebAssembly SIMD kernel (64-unit net: 478 → 721 thousand nodes/sec) | faster; enables wider nets |
+| **256-unit network** (vs the 64-unit net, both on SIMD) | **+50 Elo** at 100 ms/move (224 games) |
 | Countermoves + qsearch TT cutoffs; more aggressive null move | lost; reverted |
-| Network trained partly on game results (λ = 0.7) | −0 to −230 Elo; replaced by score-only training |
-| Wider network (128 hidden units) | +31 at equal nodes but −99 at equal time (slower); not used |
+| Training on game results as well as Stockfish's scores (λ = 0.7) | +31 vs +152 for score-only training on the same data; not used |
+| 128-unit network before the SIMD kernel | +31 at equal nodes but −99 at equal time (too slow in plain JS) |
 | Residual network on top of the feature evaluation | +19 at equal nodes, 40% slower; not used |
 
 Measured against Stockfish 16's strength-limited mode (`UCI_Elo`), 200 ms per move, using `tools/match.js`:
 
-| Opponent | Before training | Feature eval trained | **Neural network** |
-|---|---|---|---|
-| Stockfish limited to 2300 | 66% | 70% | — |
-| Stockfish limited to 2500 | — | 43% | **76%** (40W 5D 11L) |
-| Stockfish limited to 2700 | — | 30% | **32%** (23W 26D 63L) |
-| Stockfish limited to 2900 | 2% | 4% | **13%** (0W 14D 42L) |
+| Opponent | Before training | Feature eval trained | Network, 64 units | **Network, 256 units + SIMD** |
+|---|---|---|---|---|
+| Stockfish limited to 2300 | 66% | 70% | — | — |
+| Stockfish limited to 2500 | — | 43% | 76% (40W 5D 11L) | — |
+| Stockfish limited to 2700 | — | 30% | 32% (23W 26D 63L) | **40%** (33W 24D 55L) |
+| Stockfish limited to 2900 | 2% | 4% | 13% (0W 14D 42L) | **13%** (3W 9D 44L) |
+| Stockfish limited to 3100 | — | — | — | 4% (0W 4D 52L) |
 
-That puts Shocker at roughly **2600–2650 on Stockfish's limited-strength scale**, about 200 points stronger than before any training.
+That puts Shocker at roughly **2650–2700 on Stockfish's limited-strength scale**, about 250 points stronger than before any training.
 
 ### Against full-strength Stockfish
 
-Shocker does **not** beat full-strength Stockfish on equal terms. The latest Stockfish plays at around 3600 and searches about 1 million positions per second in native code with a much larger network; Shocker searches about 0.6 million per second in JavaScript. With the same thinking time, Stockfish wins essentially every game.
+Shocker does **not** beat full-strength Stockfish on equal terms. The latest Stockfish plays at around 3600. It searches about 1 million positions per second in native code with a much larger network; Shocker searches about 0.7 million per second in JavaScript and WebAssembly. With the same thinking time, Stockfish wins essentially every game.
 
-It does win games when Stockfish is handicapped by search size, which is the standard way to give odds between engines. All games are against the latest Stockfish (dev build, 2026-12-12) at full strength (no `UCI_LimitStrength`, no `Skill Level`), limited only in how many positions it may search per move. These games were played by the engine **before** the neural network was added (feature evaluation):
+Shocker does win games when Stockfish is limited in how many positions it may search per move, which is the standard way to give odds between engines. Stockfish was otherwise at full strength: the latest dev build (2026-12-12) with its official network, no `UCI_LimitStrength`, no `Skill Level`.
 
-| Stockfish nodes per move | Shocker's search | Shocker's result |
-|---|---|---|
-| 1,000 | 1 s per move | 10W 0D 2L (probe) |
-| **1,500** | **600,000 positions per move** | **series in progress**, see `docs/odds-series.md` |
-| 3,000 | 1 s per move | 0W 0D 4L (probe) |
-| 10,000 / 30,000 | 1 s per move | 0W 0D 4L / 0W 0D 5L (probes) |
+**200 wins at 1,500 nodes per move:** 552 games, **200 wins, 100 draws, 252 losses**. Every win is a checkmate, verified by replaying each game. Each game starts from a different balanced opening, played once with each color. Wins were never adjudicated; losses were scored as soon as Shocker saw itself lost. Shocker searched 600,000 positions per move using the feature-evaluation build (before the network). Full setup, breakdown and all games are in [`docs/odds-series.md`](docs/odds-series.md).
 
-For scale: 1,500 nodes is what Stockfish searches in about 1.5 ms, versus roughly a second for Shocker. Each game in the series starts from a different balanced opening (8 plies chosen by Stockfish MultiPV, within 0.3 pawns of best), played once with each color.
+With the neural network, Shocker also wins at **twice those odds**: **16W 26D 38L** against Stockfish at 3,000 nodes per move, where the earlier build lost every game.
 
 ### Adaptive difficulty (default)
 
@@ -163,10 +161,12 @@ tests/
   ladder.test.js       adaptive strength ladder: higher ratings beat lower ones
 tools/
   match.js             match vs Stockfish (UCI): time or node odds, PGN output
+  pgn-report.js        summarise and merge match PGNs
   selfplay.js          A/B match between engine builds
   mkopenings.js        distinct balanced openings (Stockfish MultiPV)
   sfgen.js             Stockfish self-play training data for the network
   nnue/train.cpp       network trainer (C++, OpenMP)   nnue/export.js  writes nnue-net.js
+  nnue/simd.wat        WebAssembly SIMD kernel         nnue/build-wasm.js  embeds it in engine.js
   gen-data.js, label.js, tune.js   data, labels and tuning for the feature evaluation
   test_server.py       server and storage
   e2e.test.js          Playwright: real clicks/drags, coaching, review, habits, drills, persistence
