@@ -100,6 +100,8 @@
     return out;
   }
 
+  const NN_QA = 2048, NN_QB = 1024;
+  const NN_WASM = /* NN_WASM */ 'AGFzbQEAAAABKwVgBX9/f39/AGAGf39/f39/AGAHf39/f39/fwBgA39/fwBgBX9/f39/AX8DBgUAAQIDBAUDAQABByIGA21lbQIAAmQyAAACZDMAAQJkNAACA2FkZAADA291dAAECqQDBT8BAX8DQCABIAVqIAAgBWr9AAQAIAIgBWr9AAQA/Y4BIAMgBWr9AAQA/ZEB/QsEACAFQRBqIQUgBSAESQ0ACwtLAQF/A0AgASAGaiAAIAZq/QAEACACIAZq/QAEAP2OASADIAZq/QAEAP2RASAEIAZq/QAEAP2RAf0LBAAgBkEQaiEGIAYgBUkNAAsLVwEBfwNAIAEgB2ogACAHav0ABAAgAiAHav0ABAD9jgEgAyAHav0ABAD9kQEgBCAHav0ABAD9jgEgBSAHav0ABAD9kQH9CwQAIAdBEGohByAHIAZJDQALCzMBAX8DQCAAIANqIAAgA2r9AAQAIAEgA2r9AAQA/Y4B/QsEACADQRBqIQMgAyACSQ0ACwuJAQMBfwN7AX8gBP0QIQggAiADaiEJA0AgBiAAIAVq/QAEACAH/ZgBIAj9lgEgAiAFav0ABAD9ugH9rgEhBiAGIAEgBWr9AAQAIAf9mAEgCP2WASAJIAVq/QAEAP26Af2uASEGIAVBEGohBSAFIANJDQALIAb9GwAgBv0bAWogBv0bAiAG/RsDamoL';
   function loadNet() {
     let N = null;
     try {
@@ -115,6 +117,14 @@
     const take = (n) => { const a = all.subarray(o, o + n); o += n; return a; };
     const net = { H, NB, residual: !!N.residual, scale: N.scale || 400, w1: take(768 * H), b1: take(H), w2: take(NB * 2 * H), b2: take(NB) };
     if (o !== all.length) return null;
+    // integer accumulators: first-layer weights scaled by NN_QA and rounded
+    net.w1q = new Int16Array(net.w1.length);
+    for (let i = 0; i < net.w1.length; i++) net.w1q[i] = Math.round(net.w1[i] * NN_QA);
+    net.b1q = new Int32Array(H);
+    for (let i = 0; i < H; i++) net.b1q[i] = Math.round(net.b1[i] * NN_QA);
+    net.w2d = Float64Array.from(net.w2, (x) => x / NN_QA);
+    net.w2q = new Int16Array(net.w2.length);
+    for (let i = 0; i < net.w2.length; i++) net.w2q[i] = Math.max(-32767, Math.min(32767, Math.round(net.w2[i] * NN_QB)));
     return net;
   }
   // feature row offset for piece p (color<<3 | type) on mailbox square sq, perspective P
@@ -173,8 +183,9 @@
       this.nn = loadNet();
       if (this.nn) {
         const NS = 4096;
-        this.acc = new Float32Array(NS * 2 * this.nn.H);
+        this.acc = new Int32Array(NS * 2 * this.nn.H);
         this.accLo = new Int32Array(NS); this.accHi = new Int32Array(NS); this.accOk = new Uint8Array(NS);
+        this.nnInitWasm(NS);
       }
       this.model = null;
       this.userColor = -1;
@@ -405,47 +416,128 @@
       return v | 0;
     }
 
+    /** Move the accumulators into WebAssembly memory and use the SIMD kernel, when available. */
+    nnInitWasm(NS) {
+      if (!NN_WASM || typeof WebAssembly === 'undefined' || (typeof process !== 'undefined' && process.env && process.env.SHOCKER_NO_WASM)) return;
+      try {
+        const nn = this.nn, H = nn.H, nb = H * 2;
+        if (H % 8) return;
+        let bytes;
+        if (typeof Buffer !== 'undefined') bytes = Buffer.from(NN_WASM, 'base64');
+        else { const t = atob(NN_WASM); bytes = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) bytes[i] = t.charCodeAt(i); }
+        const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
+        const W1 = 0, B1 = 768 * nb, W2 = B1 + nb, ACC = (W2 + 16 * nb + 15) & ~15;
+        const total = ACC + NS * 2 * nb;
+        const mem = inst.exports.mem;
+        if (total > mem.buffer.byteLength) mem.grow(Math.ceil((total - mem.buffer.byteLength) / 65536));
+        const v = new Int16Array(mem.buffer);
+        v.set(nn.w1q, W1 >> 1);
+        for (let j = 0; j < H; j++) v[(B1 >> 1) + j] = nn.b1q[j];
+        v.set(nn.w2q, W2 >> 1);
+        this.wx = inst.exports; this.wv = v;
+        this.wo = { W1, B1, W2, ACC, nb };
+        this.nnRefresh = this.nnRefreshW; this.nnDelta = this.nnDeltaW; this.nnOut = this.nnOutW;
+        this.acc = null;
+      } catch (e) { this.wx = null; }
+    }
+
+    nnRefreshW(k) {
+      const H = this.nn.H, { W1, B1, ACC, nb } = this.wo, v = this.wv, x = this.wx, b = this.pos.board;
+      for (let P = 0; P < 2; P++) {
+        const dst = ACC + (k * 2 + P) * nb;
+        v.copyWithin(dst >> 1, B1 >> 1, (B1 >> 1) + H);
+        for (let i = 0; i < 64; i++) {
+          const sq = MB64[i], p = b[sq];
+          if (p > 0) x.add(dst, W1 + NN_ROW[(P * 16 + p) * 120 + sq] * nb, nb);
+        }
+      }
+    }
+
+    nnDeltaW(k) {
+      const { W1, ACC, nb } = this.wo, pos = this.pos, x = this.wx;
+      const m = pos.uMove[k];
+      const src = ACC + k * 2 * nb, dst = src + 2 * nb;
+      if (!m) { this.wv.copyWithin(dst >> 1, src >> 1, (src + 2 * nb) >> 1); return; }
+      const from = m & 127, to = (m >> 7) & 127, promo = (m >> 14) & 7, fl = m >>> 17;
+      const pc = pos.uPc[k], us = pc >> 3, cap = pos.uCap[k];
+      const np = promo ? (promo | (us << 3)) : pc;
+      for (let P = 0; P < 2; P++) {
+        const base = P * 16, s0 = src + P * nb, d0 = dst + P * nb;
+        const r1 = W1 + NN_ROW[(base + pc) * 120 + from] * nb, r2 = W1 + NN_ROW[(base + np) * 120 + to] * nb;
+        if (cap) {
+          const cs = (fl & 2) ? to + (us === WHITE ? 10 : -10) : to;
+          x.d3(s0, d0, r2, r1, W1 + NN_ROW[(base + cap) * 120 + cs] * nb, nb);
+        } else if (fl & 4) {
+          let rf, rt;
+          if (to === 97) { rf = 98; rt = 96; } else if (to === 93) { rf = 91; rt = 94; }
+          else if (to === 27) { rf = 28; rt = 26; } else { rf = 21; rt = 24; }
+          const rk = base + (ROOK | (us << 3));
+          x.d4(s0, d0, r2, r1, W1 + NN_ROW[rk * 120 + rt] * nb, W1 + NN_ROW[rk * 120 + rf] * nb, nb);
+        } else x.d2(s0, d0, r2, r1, nb);
+      }
+    }
+
+    nnOutW(sp, side, bk) {
+      const { W2, ACC, nb } = this.wo;
+      const sum = this.wx.out(ACC + (sp * 2 + side) * nb, ACC + (sp * 2 + (side ^ 1)) * nb, W2 + bk * 2 * nb, nb, NN_QA);
+      return sum / (NN_QA * NN_QB);
+    }
+
+    nnOut(sp, side, bk) {
+      const nn = this.nn, H = nn.H, acc = this.acc;
+      const a0 = (sp * 2 + side) * H, a1 = (sp * 2 + (side ^ 1)) * H;
+      const w2 = nn.w2d, wo = bk * 2 * H, wo1 = wo + H;
+      let o = 0;
+      for (let j = 0; j < H; j++) {
+        const x = acc[a0 + j], y = acc[a1 + j];
+        if (x > 0) o += w2[wo + j] * (x < NN_QA ? x : NN_QA);
+        if (y > 0) o += w2[wo1 + j] * (y < NN_QA ? y : NN_QA);
+      }
+      return o;
+    }
+
     /** Rebuild the accumulators for stack slot k from the board. */
     nnRefresh(k) {
-      const nn = this.nn, H = nn.H, w1 = nn.w1, b = this.pos.board;
+      const nn = this.nn, H = nn.H, w1 = nn.w1q, b = this.pos.board, acc = this.acc;
       for (let P = 0; P < 2; P++) {
-        const a = this.acc.subarray((k * 2 + P) * H, (k * 2 + P + 1) * H);
-        a.set(nn.b1);
+        const o = (k * 2 + P) * H;
+        for (let j = 0; j < H; j++) acc[o + j] = nn.b1q[j];
         for (let i = 0; i < 64; i++) {
           const sq = MB64[i], p = b[sq];
           if (p <= 0) continue;
           const r = NN_ROW[(P * 16 + p) * 120 + sq] * H;
-          for (let j = 0; j < H; j++) a[j] += w1[r + j];
+          for (let j = 0; j < H; j++) acc[o + j] += w1[r + j];
         }
       }
     }
 
     /** acc[k+1] = acc[k] updated with the move made at stack slot k. */
     nnDelta(k) {
-      const nn = this.nn, H = nn.H, w1 = nn.w1, acc = this.acc, pos = this.pos;
+      const nn = this.nn, H = nn.H, w1 = nn.w1q, acc = this.acc, pos = this.pos;
       const m = pos.uMove[k];
       const src = k * 2 * H, dst = (k + 1) * 2 * H;
-      acc.copyWithin(dst, src, src + 2 * H);
-      if (!m) return;
+      if (!m) { acc.copyWithin(dst, src, src + 2 * H); return; }
       const from = m & 127, to = (m >> 7) & 127, promo = (m >> 14) & 7, fl = m >>> 17;
       const pc = pos.uPc[k], us = pc >> 3, cap = pos.uCap[k];
       const np = promo ? (promo | (us << 3)) : pc;
+      let rf = 0, rt = 0;
+      if (fl & 4) {
+        if (to === 97) { rf = 98; rt = 96; } else if (to === 93) { rf = 91; rt = 94; }
+        else if (to === 27) { rf = 28; rt = 26; } else { rf = 21; rt = 24; }
+      }
+      const cs = cap ? ((fl & 2) ? to + (us === WHITE ? 10 : -10) : to) : 0;
       for (let P = 0; P < 2; P++) {
-        const o = dst + P * H, base = P * 16;
+        const s0 = src + P * H, d0 = dst + P * H, base = P * 16;
         const r1 = NN_ROW[(base + pc) * 120 + from] * H, r2 = NN_ROW[(base + np) * 120 + to] * H;
         if (cap) {
-          const cs = (fl & 2) ? to + (us === WHITE ? 10 : -10) : to;
           const r3 = NN_ROW[(base + cap) * 120 + cs] * H;
-          for (let j = 0; j < H; j++) acc[o + j] += w1[r2 + j] - w1[r1 + j] - w1[r3 + j];
-        } else if (fl & 4) {
-          let rf, rt;
-          if (to === 97) { rf = 98; rt = 96; } else if (to === 93) { rf = 91; rt = 94; }
-          else if (to === 27) { rf = 28; rt = 26; } else { rf = 21; rt = 24; }
+          for (let j = 0; j < H; j++) acc[d0 + j] = acc[s0 + j] + w1[r2 + j] - w1[r1 + j] - w1[r3 + j];
+        } else if (rf) {
           const rk = ROOK | (us << 3);
           const r3 = NN_ROW[(base + rk) * 120 + rf] * H, r4 = NN_ROW[(base + rk) * 120 + rt] * H;
-          for (let j = 0; j < H; j++) acc[o + j] += w1[r2 + j] - w1[r1 + j] + w1[r4 + j] - w1[r3 + j];
+          for (let j = 0; j < H; j++) acc[d0 + j] = acc[s0 + j] + w1[r2 + j] - w1[r1 + j] + w1[r4 + j] - w1[r3 + j];
         } else {
-          for (let j = 0; j < H; j++) acc[o + j] += w1[r2 + j] - w1[r1 + j];
+          for (let j = 0; j < H; j++) acc[d0 + j] = acc[s0 + j] + w1[r2 + j] - w1[r1 + j];
         }
       }
     }
@@ -467,16 +559,9 @@
         }
         ok[sp] = 1; okLo[sp] = pos.hlo; okHi[sp] = pos.hhi;
       }
-      const acc = this.acc, bk = Math.min(7, pos.count >> 2);
-      const a0 = (sp * 2 + pos.side) * H, a1 = (sp * 2 + (pos.side ^ 1)) * H;
-      const w2 = nn.w2, wo = bk * 2 * H;
-      let o = nn.b2[bk];
-      for (let j = 0; j < H; j++) {
-        let x = acc[a0 + j], y = acc[a1 + j];
-        if (x > 0) o += w2[wo + j] * (x < 1 ? x : 1);
-        if (y > 0) o += w2[wo + H + j] * (y < 1 ? y : 1);
-      }
-      return o * nn.scale;
+      const bk = Math.min(7, pos.count >> 2);
+      const o = this.nnOut(sp, pos.side, bk);
+      return (o + nn.b2[bk]) * nn.scale;
     }
 
     evaluateNN() {
