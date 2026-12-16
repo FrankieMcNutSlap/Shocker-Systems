@@ -9,6 +9,10 @@ description = "A local chess bot that learns your habits, exploits them, and coa
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
+authors = [
+  { name = "FrankieMcNutSlap (project lead)" },
+  { name = "Claude, Anthropic (lead software developer)" },
+]
 dependencies = []
 
 [project.scripts]

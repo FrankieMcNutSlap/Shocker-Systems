@@ -173,3 +173,10 @@ tools/
 ```
 
 Run everything with `tests/run_all.sh` (the browser test needs Playwright installed).
+
+## Credits
+
+| Role | |
+|---|---|
+| Project lead | [FrankieMcNutSlap](https://github.com/FrankieMcNutSlap) |
+| Lead software developer | Claude (Anthropic), via Claude Code |
