@@ -19,7 +19,7 @@ const RATING = +arg('rating', 1500), ELO = +arg('elo', 1500), GAMES = +arg('game
 const SF = arg('sf', '/usr/games/stockfish'), SFMS = +arg('sfms', 1000), OPEN = arg('openings', null);
 const RAW = process.argv.includes('--raw');
 const VS = arg('vs-rating', null);
-const L = RAW && P.rawLadderParams ? P.rawLadderParams(RATING) : P.adaptiveParams(RATING);
+const L = RAW ? P.rawLadderParams(RATING) : P.adaptiveParams(RATING);
 
 class UCI {
   constructor(bin) {
@@ -43,7 +43,7 @@ class UCI {
   for (const [k, v] of [['Threads', 1], ['Hash', 16], ['UCI_LimitStrength', 'true'], ['UCI_Elo', ELO]]) sf.send(`setoption name ${k} value ${v}`);
   sf.send('isready'); await sf.wait(/^readyok/);
   const eng = new Engine();
-  const L2 = VS ? (RAW && P.rawLadderParams ? P.rawLadderParams(+VS) : P.adaptiveParams(+VS)) : null;
+  const L2 = VS ? (RAW ? P.rawLadderParams(+VS) : P.adaptiveParams(+VS)) : null;
   const eng2 = VS ? new Engine() : null;
   const botMove = (e, lv, moves) => {
     // same decision as app.js botMove() for an adaptive level

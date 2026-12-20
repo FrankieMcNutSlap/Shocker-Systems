@@ -1,3 +1,3 @@
 """Shocker Chess - a local chess bot that learns your habits, exploits them and coaches you."""
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"

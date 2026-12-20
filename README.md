@@ -108,7 +108,7 @@ With the neural network, Shocker also wins at **twice those odds**: **16W 26D 38
 
 ### Adaptive difficulty (default)
 
-By default the bot starts at roughly **1500** and adjusts after every game:
+By default the bot starts at **1500** and adjusts after every game:
 
 | Your game | Bot level change |
 |---|---|
@@ -119,7 +119,23 @@ By default the bot starts at roughly **1500** and adjusts after every game:
 
 Wins and draws where you used hints or takebacks count for half. As the level rises, the bot searches deeper, makes fewer careless human-like moves, and uses more of what it knows about you. Habit exploitation turns on around 1200, style adaptation around 1800, and full exploitation around 2400; the range is 600–2800. The bot's rating and an Elo-style estimate of *your* rating are shown after each game, with a progress chart on the Habits page. Settings has a button to reset the bot to 1500.
 
-These ratings are a rough ladder, not calibrated Elo. Higher settings reliably beat lower ones (`tests/ladder.test.js`), but they haven't been measured against rated human players.
+#### Calibration
+
+Each level is calibrated against Stockfish, so a level-1500 bot plays at about 1500 on Stockfish's limited-strength (`UCI_Elo`) scale. `tools/calibrate.js` plays the bot exactly as the app does against Stockfish 16 with `UCI_LimitStrength` (300 ms per move, balanced openings, both colors, no adjudication). Each engine setting got 40–60 games. Settings below Stockfish's 1320 floor were measured against settings that were already calibrated. The measured curve is the `CALIBRATION` table in `profile.js`, and `adaptiveParams(rating)` picks the setting whose measured strength equals the rating.
+
+| Level | Old ladder at this level measured | Search depth now (old) |
+|---|---|---|
+| 600 | ≈780 | 1, near-random (1) |
+| 1200 | ≈1385 | 1 (2) |
+| 1500 | ≈1675 | 3, more noise (3) |
+| 2000 | ≈2080 | 6 (6) |
+| 2200 | ≈2660 | 6 (9) |
+| 2400 | ≈2785 | 7 (full) |
+| 2800 | ≈2820 | full (full) |
+
+The old ladder was too strong everywhere, by up to 450 points around 2200, where depth jumped from 6 to 9. As a check, each calibrated level was played against Stockfish set to the same rating (40 games each). Level 1500 measured **≈1560**, 1800 **≈1815**, and 2400 **≈2420**. All are within the ±100 noise of 40 games.
+
+The ratings are on Stockfish's engine scale, which is anchored to engine rating lists, not human games. That scale is in the same range as human ratings but not identical, and the noise is about ±100 at 40 games per point. Your estimated rating is computed against these levels, so it is on the same scale.
 
 ### Fixed levels
 

@@ -13,17 +13,25 @@
   const MAX_GAMES = 500;
   const START_RATING = 1500, MIN_RATING = 600, MAX_RATING = 2800;
 
-  // Approximate strength ladder: rating -> engine settings (interpolated).
-  // depth 64 = unlimited (time-limited). These ratings are rough estimates, not calibrated Elo.
+  // Raw strength ladder: setting -> engine settings (interpolated). depth 64 = unlimited (time-limited).
+  // The raw setting numbers are only knob positions; CALIBRATION below maps them to measured strength.
   const LADDER = [
-    [600, 1, 260, 250, 0.22], [900, 1, 170, 300, 0.15], [1200, 2, 100, 400, 0.10],
+    [100, 1, 800, 200, 0], [300, 1, 420, 200, 0.32], [600, 1, 260, 250, 0.22], [900, 1, 170, 300, 0.15], [1200, 2, 100, 400, 0.10],
     [1500, 3, 55, 600, 0.06], [1800, 4, 28, 800, 0.03], [2000, 6, 14, 1000, 0.015],
     [2200, 9, 6, 1400, 0], [2400, 64, 0, 2000, 0], [2600, 64, 0, 2800, 0], [2800, 64, 0, 3500, 0],
-  ]; // [rating, maxDepth, noise, timeMs, carelessChance]
+  ]; // [setting, maxDepth, noise, timeMs, carelessChance]
 
-  /** Engine settings for a bot rating. */
-  function adaptiveParams(rating) {
-    const r = Math.max(MIN_RATING, Math.min(MAX_RATING, rating));
+  // Measured strength of each raw setting, on the Stockfish UCI_Elo scale (tools/calibrate.js:
+  // 40 games per point vs Stockfish 16 with UCI_LimitStrength at 300 ms/move; settings below Stockfish's
+  // 1320 floor were measured against already-calibrated settings). [setting, measured Elo], increasing.
+  const CALIBRATION = [
+    [100, 400], [300, 700], [600, 780], [900, 850], [1050, 1330], [1200, 1385], [1300, 1395], [1500, 1675], [1800, 1750],
+    [2000, 2080], [2050, 2390], [2100, 2600], [2200, 2660], [2400, 2785], [2600, 2810], [2800, 2820],
+  ];
+
+  /** Engine settings for a raw ladder setting (uncalibrated knob position). */
+  function rawLadderParams(setting) {
+    const r = Math.max(LADDER[0][0], Math.min(LADDER[LADDER.length - 1][0], setting));
     let i = 0;
     while (i < LADDER.length - 2 && LADDER[i + 1][0] <= r) i++;
     const a = LADDER[i], b = LADDER[i + 1];
@@ -32,16 +40,34 @@
     const dA = a[1] === 64 ? 14 : a[1], dB = b[1] === 64 ? 14 : b[1];
     const d = Math.round(lerp(dA, dB));
     return {
-      rating: Math.round(r),
+      setting: Math.round(r),
       maxDepth: d >= 14 ? 64 : d,
       noise: Math.round(lerp(a[2], b[2])),
       timeMs: Math.round(lerp(a[3], b[3])),
       careless: lerp(a[4], b[4]),
+    };
+  }
+
+  /** Raw ladder setting whose measured strength is `rating` (inverse of CALIBRATION). */
+  function settingForRating(rating) {
+    const c = CALIBRATION;
+    if (rating <= c[0][1]) return c[0][0];
+    for (let i = 1; i < c.length; i++) {
+      if (rating <= c[i][1]) return c[i - 1][0] + (c[i][0] - c[i - 1][0]) * (rating - c[i - 1][1]) / (c[i][1] - c[i - 1][1]);
+    }
+    return c[c.length - 1][0];
+  }
+
+  /** Engine settings for a bot rating (calibrated: the bot plays at about this Elo). */
+  function adaptiveParams(rating) {
+    const r = Math.max(MIN_RATING, Math.min(MAX_RATING, rating));
+    return Object.assign(rawLadderParams(settingForRating(r)), {
+      rating: Math.round(r),
       model: r >= 1200,
       style: r >= 1800,
       fullExploit: r >= 2400,
       exploitCap: Math.round(Math.max(40, Math.min(250, 40 + (r - 1200) / 1200 * 210))),
-    };
+    });
   }
 
   /**
@@ -432,7 +458,7 @@
     return out + line.trim() + '\n';
   }
 
-  const api = { START_RATING, adaptiveParams, updateAdaptive, resetAdaptive, emptyProfile, normalize, learnFromGame, engineModel, habitAlert, chooseBookMove, botOpeningMove, trapScore, computeStats, deriveStyle, focusAreas, nextDrill, gradeDrill, userScore, toPgn };
+  const api = { START_RATING, MIN_RATING, MAX_RATING, CALIBRATION, adaptiveParams, rawLadderParams, settingForRating, updateAdaptive, resetAdaptive, emptyProfile, normalize, learnFromGame, engineModel, habitAlert, chooseBookMove, botOpeningMove, trapScore, computeStats, deriveStyle, focusAreas, nextDrill, gradeDrill, userScore, toPgn };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ShockerProfile = api;
 })(typeof self !== 'undefined' ? self : this);
