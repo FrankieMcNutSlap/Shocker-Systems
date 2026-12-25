@@ -24,7 +24,7 @@ if [ "$(uname -s)" != "Darwin" ] && [ -z "${SHOCKER_MAC_TEST:-}" ]; then
 fi
 
 if [ "${1:-}" = "--uninstall" ]; then
-  pkill -f "shocker_chess" 2>/dev/null || true
+  pkill -f "python[0-9.]* -m shocker_chess" 2>/dev/null || true
   rm -rf "/Applications/$APP_NAME" "$HOME/Applications/$APP_NAME" "$SUPPORT"
   note "Shocker Chess removed. Your games and progress are still in ~/.shocker-chess (delete that folder to forget everything)."
   exit 0
@@ -69,7 +69,7 @@ else
 fi
 VERSION="$("$PY" -c "import re,sys; print(re.search(r'__version__ = \"([^\"]+)\"', open(sys.argv[1]).read()).group(1))" "$SRC/shocker_chess/__init__.py")"
 
-pkill -f "shocker_chess" 2>/dev/null || true   # an older copy may be running
+pkill -f "python[0-9.]* -m shocker_chess" 2>/dev/null || true   # an older copy may be running
 mkdir -p "$SUPPORT"
 rm -rf "$SUPPORT/app"
 mkdir -p "$SUPPORT/app"
