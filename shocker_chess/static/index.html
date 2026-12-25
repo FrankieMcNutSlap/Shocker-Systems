@@ -20,6 +20,7 @@
       <div class="pinfo"><div class="pname">Shocker</div><div class="psub" id="botSub">Adaptive</div></div>
       <div class="thinking hidden" id="thinking"><span></span><span></span><span></span></div>
     </div>
+    <div id="lessonBanner" class="lesson-banner hidden"></div>
     <div class="board-wrap">
       <div class="evalbar hidden" id="evalbar" title="Engine evaluation"><div class="fill" id="evalFill"></div><span id="evalText"></span></div>
       <div id="board"></div>
@@ -40,6 +41,7 @@
   <section class="right">
     <nav class="tabs" role="tablist">
       <button data-tab="play" class="active">Play</button>
+      <button data-tab="learn">Learn</button>
       <button data-tab="review">Review</button>
       <button data-tab="habits">Habits</button>
       <button data-tab="drills">Drills <span id="drillBadge" class="badge hidden"></span></button>
@@ -57,6 +59,11 @@
       <div class="box-title">Moves</div>
       <div id="moveList" class="move-list"></div>
       <div id="backToGame" class="hidden"><button id="btnLive">Back to the live position ▶</button></div>
+    </div>
+
+    <!-- LEARN -->
+    <div class="panel hidden" id="tab-learn">
+      <div id="learnContent"></div>
     </div>
 
     <!-- REVIEW -->
@@ -120,6 +127,7 @@
 <script src="js/chess-core.js"></script>
 <script src="js/book.js"></script>
 <script src="js/coach.js"></script>
+<script src="js/learn.js"></script>
 <script src="js/profile.js"></script>
 <script src="js/storage.js"></script>
 <script src="js/board.js"></script>

@@ -192,6 +192,7 @@
       this.exploitCap = 150;
       this.modelMaxPly = 6;
       this.noise = 0;
+      this.noiseSeed = 0; // varies the noise between games
       this.useModel = false;
       this.nodes = 0;
     }
@@ -410,7 +411,7 @@
 
       let v = (pos.side === WHITE ? score : -score);
       if (this.noise) {
-        const h = Math.imul(pos.hlo ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+        const h = Math.imul(pos.hlo ^ this.noiseSeed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
         v += (h % (2 * this.noise + 1)) - this.noise;
       }
       return v | 0;
@@ -573,7 +574,7 @@
         let r = this.evaluateClassic(null) + this.nnScore();
         this.noise = nz;
         if (nz) {
-          const h = Math.imul(pos.hlo ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+          const h = Math.imul(pos.hlo ^ this.noiseSeed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
           r += (h % (2 * nz + 1)) - nz;
         }
         return r | 0;
@@ -625,7 +626,7 @@
       }
       this.lastNonlinear = false;
       if (this.noise) {
-        const h = Math.imul(pos.hlo ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+        const h = Math.imul(pos.hlo ^ this.noiseSeed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
         v += (h % (2 * this.noise + 1)) - this.noise;
       }
       return v | 0;
@@ -908,8 +909,9 @@
         pos.make(m);
       }
       this.useModel = !!(opts.useModel && this.model && this.userColor >= 0);
-      if ((opts.noise || 0) !== this.noise) { this.evKey.fill(0); this.evLo.fill(0); }
+      if ((opts.noise || 0) !== this.noise || (opts.noise && (opts.noiseSeed | 0) !== this.noiseSeed)) { this.evKey.fill(0); this.evLo.fill(0); }
       this.noise = opts.noise || 0;
+      this.noiseSeed = opts.noiseSeed | 0;
       this.nodes = 0;
       this.stop = false;
       this.canStop = false;
@@ -991,7 +993,7 @@
         } else if (msg.type === 'go') {
           const res = engine.go({
             fen: msg.fen, moves: msg.moves, timeMs: msg.timeMs, maxDepth: msg.maxDepth,
-            nodeLimit: msg.nodeLimit, useModel: msg.useModel, noise: msg.noise,
+            nodeLimit: msg.nodeLimit, useModel: msg.useModel, noise: msg.noise, noiseSeed: msg.noiseSeed,
             onInfo: msg.info ? (info) => root.postMessage({ type: 'info', id: msg.id, info }) : null,
           });
           root.postMessage({ type: 'done', id: msg.id, result: res });

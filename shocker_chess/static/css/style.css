@@ -179,3 +179,26 @@ details.table-view summary { cursor: pointer; color: var(--text-secondary); font
 .rating-change b { font-size: 18px; }
 .delta { font-weight: 700; font-size: 13px; }
 .delta.up { color: var(--good); } .delta.down { color: var(--serious); }
+
+/* learn */
+.welcome { background: var(--surface-2); border-left: 3px solid var(--good); border-radius: 8px; padding: 10px 12px; font-size: 15px; line-height: 1.45; margin-bottom: 8px; }
+.buddies { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.buddy { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px; min-height: 44px; }
+.lessons { display: flex; flex-direction: column; gap: 6px; }
+.lesson-row { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px; font-size: 15px; min-height: 44px; }
+.lesson-row .ln { width: 26px; height: 26px; border-radius: 50%; background: var(--surface-3); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex: none; }
+.lesson-row.done .ln { background: var(--good); color: #fff; }
+.lesson h3 { margin: 12px 0 6px; font-size: 20px; }
+.lesson p { font-size: 15px; line-height: 1.5; margin: 0 0 10px; }
+.lesson .task { font-weight: 700; font-size: 16px; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 6px 0 10px; }
+.lesson .feedback { min-height: 24px; margin-bottom: 10px; font-size: 15px; line-height: 1.45; }
+.lesson .feedback p { margin: 0 0 6px; }
+.coach-msg.beginner { font-size: 15px; line-height: 1.45; }
+.coach-msg.beginner > div + div { margin-top: 4px; }
+.coach-msg .better { color: var(--good); font-weight: 600; }
+.coach-msg.c-note { cursor: default; border-left-color: var(--text-secondary); }
+.coach-msg.c-warn { border-left-color: var(--warning); }
+.coach-msg.c-chance { border-left-color: var(--best); }
+@media (max-width: 700px) { .buddies { grid-template-columns: minmax(0, 1fr); } }
+.lesson-banner { background: var(--surface-2); border-radius: 8px; padding: 8px 12px; margin: 0 0 8px; font-size: 15px; line-height: 1.4; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lesson-banner .bt { flex: 1 1 200px; } .lesson-banner p { margin: 0; }

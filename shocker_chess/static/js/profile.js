@@ -124,6 +124,7 @@
       botBook: {},   // posKey -> {uci: [count, botPoints]}
       drills: [],
       adaptive: { botRating: START_RATING, userRating: START_RATING, history: [] },
+      learn: { done: {} }, // lesson id -> time completed
     };
   }
 
@@ -136,6 +137,7 @@
     out.userMoves = p.userMoves || {};
     out.botBook = p.botBook || {};
     out.drills = Array.isArray(p.drills) ? p.drills : [];
+    out.learn = { done: (p.learn && p.learn.done) || {} };
     if (!p.adaptive || typeof p.adaptive.botRating !== 'number') {
       // older profiles: switch to the adaptive level once
       out.adaptive = { botRating: START_RATING, userRating: START_RATING, history: [] };

@@ -1,12 +1,15 @@
 /* Shocker Chess - application controller. */
 (function () {
   'use strict';
-  const C = ChessCore, P = ShockerProfile, Coach = ShockerCoach, Book = ShockerBook, Charts = ShockerCharts;
+  const C = ChessCore, P = ShockerProfile, Coach = ShockerCoach, Book = ShockerBook, Charts = ShockerCharts, Learn = ShockerLearn;
   const esc = Charts.esc;
   const $ = (id) => document.getElementById(id);
 
   const LEVELS = {
     adaptive: { label: 'Adaptive (starts ≈1500, gets stronger as you improve)', adaptive: true },
+    buddy50: { label: 'Learn · Beginner buddy (≈50, a brand-new player)', short: 'Beginner buddy · ≈50', beginner: 'buddy50' },
+    buddy250: { label: 'Learn · Learning buddy (≈250)', short: 'Learning buddy · ≈250', beginner: 'buddy250' },
+    buddy400: { label: 'Learn · Improving buddy (≈400)', short: 'Improving buddy · ≈400', beginner: 'buddy400' },
     novice: { label: '1 · Novice', maxDepth: 1, noise: 200, timeMs: 300, model: false },
     casual: { label: '2 · Casual', maxDepth: 2, noise: 90, timeMs: 500, model: true },
     club: { label: '3 · Club', maxDepth: 4, noise: 35, timeMs: 800, model: true },
@@ -71,8 +74,11 @@
   }
   function levelText() {
     const L = lvl();
+    if (L.short) return L.short;
     return L.adaptive ? `Adaptive · ≈${L.rating}` : 'Level: ' + L.label.replace(/^\d · /, '');
   }
+  /** Is the current game a Learn practice game (beginner bot, friendly coaching on every move)? */
+  function isBeginner() { return !!lvl().beginner; }
   function save(immediate) { return ShockerStorage.save(app.profile, immediate); }
 
   function refreshKnowledge() {
@@ -130,7 +136,7 @@
     app.game = {
       id: Date.now().toString(36), date: Date.now(), startFen: C.START_FEN, userColor,
       moves: [], sans: [], fens: [C.START_FEN], analysis: {}, over: false, result: null, reason: null,
-      level: LEVELS[s.level] ? s.level : 'adaptive', botRating: app.profile.adaptive.botRating, takebacks: 0, hints: 0, evals: {},
+      level: LEVELS[s.level] ? s.level : 'adaptive', noiseSeed: (Math.random() * 0x7fffffff) | 0, botRating: app.profile.adaptive.botRating, takebacks: 0, hints: 0, evals: {},
     };
     app.coachChain = Promise.resolve();
     app.viewPly = null;
@@ -159,7 +165,7 @@
     const g = app.game;
     if (!g || g.over) return;
     setStatus('Your move.');
-    if (app.tab === 'review' || app.tab === 'drills') return;
+    if (app.tab === 'review' || app.tab === 'drills' || (app.tab === 'learn' && app.lesson)) return;
     app.board.setInteractive(app.viewPly == null, g.userColor);
     // habit alert
     $('habitAlert').classList.add('hidden');
@@ -178,6 +184,7 @@
 
   function onBoardMove(uci) {
     if (app.drill && app.tab === 'drills') return drillMove(uci);
+    if (app.lesson && app.tab === 'learn') return lessonMove(uci);
     const g = app.game;
     if (!g || g.over || app.pos.side !== g.userColor || app.viewPly != null) return;
     $('habitAlert').classList.add('hidden');
@@ -194,6 +201,10 @@
     g.moves.push(uci); g.sans.push(san); g.fens.push(app.pos.fen());
     const ply = g.moves.length - 1;
     if (byUser) queueAnalysis(ply);
+    else if (isBeginner()) {
+      const hu = Learn.headsUp(g.fens[ply], uci);
+      if (hu) addCoachNote(hu.text, hu.kind);
+    }
     updateAll();
     const st = app.pos.status();
     if (st.over) return endGame(st.result, st.reason);
@@ -208,6 +219,22 @@
     const L = lvl();
     const t0 = Date.now();
     let uci = null;
+    if (L.beginner) {
+      // let the player read the comment on their move first, then move like a brand-new player
+      await app.coachChain;
+      if (token !== app.token) return;
+      const B = Learn.BUDDIES[L.beginner];
+      const t0b = Date.now();
+      if (B.engineSetting != null) {
+        const E = P.rawLadderParams(B.engineSetting);
+        try { uci = (await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: E.timeMs, maxDepth: E.maxDepth, noise: E.noise, useModel: false, noiseSeed: g.noiseSeed })).best; } catch (e) { return; }
+      } else uci = Learn.beginnerMove(app.pos, B);
+      if (token !== app.token || !uci) return;
+      await new Promise((r) => setTimeout(r, Math.max(0, 500 + Math.random() * 600 - (Date.now() - t0b))));
+      if (token !== app.token) return;
+      $('thinking').classList.add('hidden');
+      return applyMove(uci, false);
+    }
     try {
       // opening book (skipped when the bot sees a chance to steer you into a known mistake)
       if (L.noise < 100) uci = P.botOpeningMove(app.profile, app.pos, g.moves.length, L.model);
@@ -215,8 +242,8 @@
         // lower adaptive ratings occasionally play a careless, human-like move
         const careless = L.careless && g.moves.length >= 8 && Math.random() < L.careless;
         const res = careless
-          ? await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: 200, maxDepth: 1, noise: 160, useModel: false })
-          : await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: L.timeMs, maxDepth: L.maxDepth, noise: L.noise, useModel: L.model });
+          ? await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: 200, maxDepth: 1, noise: 160, useModel: false, noiseSeed: g.noiseSeed })
+          : await app.bot.go({ fen: g.startFen, moves: g.moves, timeMs: L.timeMs, maxDepth: L.maxDepth, noise: L.noise, useModel: L.model, noiseSeed: g.noiseSeed });
         uci = res.best;
       }
     } catch (e) {
@@ -258,15 +285,25 @@
       for (let i = ply - 2; i >= 0; i -= 2) history.push(g.moves[i].slice(2, 4));
       const a = Coach.analyzeMove({ fenBefore: g.fens[ply], uci: g.moves[ply], before, after, ply, history });
       g.analysis[ply] = a;
-      if (app.profile.settings.liveCoach || g.over) addCoachMessage(a);
+      if (app.profile.settings.liveCoach || g.over || isBeginner()) addCoachMessage(a);
       updateMoveList();
       updateEvalBar(-Coach.scoreCp(after) * (g.userColor === C.WHITE ? 1 : -1), after);
     }).catch((e) => console.warn(e));
   }
 
-  function addCoachMessage(a) {
+  function addCoachNote(text, kind) {
     const feed = $('coachFeed');
-    if (feed.querySelector('.muted')) feed.innerHTML = '';
+    if (feed.querySelector(':scope > .muted')) feed.innerHTML = '';
+    const div = document.createElement('div');
+    div.className = 'coach-msg c-note ' + (kind === 'warn' ? 'c-warn' : kind === 'chance' ? 'c-chance' : '');
+    div.innerHTML = `<span class="cls">${kind === 'warn' ? '⚠ Heads-up' : kind === 'chance' ? '👀 Look' : 'ⓘ'}</span> ${esc(text)}`;
+    feed.prepend(div);
+  }
+
+  function addCoachMessage(a) {
+    if (isBeginner()) return addBeginnerMessage(a);
+    const feed = $('coachFeed');
+    if (feed.querySelector(':scope > .muted')) feed.innerHTML = '';
     const ci = Coach.CLASS_INFO[a.cls];
     const moveNo = Math.floor(a.ply / 2) + 1 + (a.ply % 2 ? '…' : '.');
     const div = document.createElement('div');
@@ -275,6 +312,25 @@
     div.innerHTML = `<span class="cls ${ci.css}">${ci.icon} ${ci.label}</span> <b>${moveNo} ${esc(a.san)}</b> ` +
       (quiet ? '' : esc(a.text.replace(/^[^.!]*[.!]\s*/, ''))) +
       (a.tip && ['mistake', 'blunder'].includes(a.cls) ? `<span class="tip">💡 ${esc(a.tip)}</span>` : '');
+    div.title = 'Click to see this position';
+    div.onclick = () => showPly(a.ply, a);
+    feed.prepend(div);
+    while (feed.children.length > 40) feed.lastChild.remove();
+  }
+
+  function addBeginnerMessage(a) {
+    const feed = $('coachFeed');
+    if (feed.querySelector(':scope > .muted')) feed.innerHTML = '';
+    const ci = Coach.CLASS_INFO[a.cls];
+    const ex = Learn.explainMove(a, a.ply);
+    const bad = ['mistake', 'blunder'].includes(a.cls);
+    const moveNo = Math.floor(a.ply / 2) + 1 + (a.ply % 2 ? '…' : '.');
+    const div = document.createElement('div');
+    div.className = 'coach-msg beginner ' + ci.css;
+    div.innerHTML = `<div><span class="cls ${ci.css}">${ci.icon}</span> <b>${esc(ex.head)}</b> <span class="muted small">${moveNo} ${esc(a.san)}</span></div>` +
+      `<div>${esc(ex.text)}</div>` +
+      (ex.better ? `<div class="better">${esc(ex.better)}</div>` : '') +
+      (bad ? '<span class="tip">Tap this note to see the better move on the board, or press Takeback to try again.</span>' : '');
     div.title = 'Click to see this position';
     div.onclick = () => showPly(a.ply, a);
     feed.prepend(div);
@@ -337,10 +393,10 @@
     userTurn();
   }
 
-  function resign() {
+  async function resign() {
     const g = app.game;
     if (!g || g.over) return;
-    if (!confirm('Resign this game?')) return;
+    if (!(await ask('Resign this game?'))) return;
     endGame(g.userColor === C.WHITE ? '0-1' : '1-0', 'resignation');
   }
 
@@ -373,6 +429,7 @@
     }
     setStatus(`${label} (${result}) by ${reason}.`);
     updateAll();
+    if (Learn.BUDDIES[record.level]) return showBeginnerSummary(record, sc);
     showSummary(record, label, userMoves >= 2);
   }
 
@@ -421,6 +478,177 @@
     $('sumReview').onclick = () => { closeModal(); openReview(record); };
   }
 
+  const BUDDY_ORDER = ['buddy50', 'buddy250', 'buddy400'];
+  function buddyRecord(key) {
+    const gs = app.profile.games.filter((g) => g.level === key);
+    return { games: gs.length, wins: gs.filter((g) => P.userScore(g) === 1).length };
+  }
+
+  function showBeginnerSummary(record, sc) {
+    const c = classCounts(record.analysis);
+    const good = c.best + c.excellent + c.good;
+    const B = Learn.BUDDIES[record.level];
+    const rec = buddyRecord(record.level);
+    const next = BUDDY_ORDER[BUDDY_ORDER.indexOf(record.level) + 1];
+    const reason = { checkmate: 'checkmate', resignation: 'resignation', stalemate: 'stalemate (a draw: no legal moves, but no check)', 'threefold repetition': 'repetition (the same position three times)', 'fifty-move rule': 'the fifty-move rule (50 moves without a capture or pawn move)', 'insufficient material': 'not enough pieces left to checkmate' }[record.reason] || record.reason;
+    const title = sc === 1 ? 'You won! 🎉' : sc === 0 ? 'Good try!' : 'It\'s a draw';
+    let suggest = '';
+    if (sc === 1 && rec.wins >= 3 && next) suggest = `<p>You've beaten the ${esc(B.name.toLowerCase())} ${rec.wins} times. Ready for the <b>${esc(Learn.BUDDIES[next].name.toLowerCase())}</b> (≈${Learn.BUDDIES[next].rating})?</p><button id="sumNext" class="primary">Play the ${esc(Learn.BUDDIES[next].name.toLowerCase())}</button>`;
+    else if (sc === 1 && rec.wins >= 3 && !next) suggest = '<p>You\'ve outgrown the practice buddies! The main Shocker bot adjusts to your level as you play. It can start gently at about 600.</p><button id="sumGrad" class="primary">Play Shocker (starting at ≈600)</button>';
+    $('modalCard').innerHTML = `<h2>${esc(title)}</h2>
+      <p class="muted">Game over by ${esc(reason)}.</p>
+      <div class="review-summary">
+        <div class="tile"><div class="v">${good}</div><div class="l"><span class="cls c-good">✓ Good moves</span></div></div>
+        <div class="tile"><div class="v">${c.inaccuracy + c.mistake}</div><div class="l"><span class="cls c-mistake">? Could be better</span></div></div>
+        <div class="tile"><div class="v">${c.blunder}</div><div class="l"><span class="cls c-blunder">?? Big mistakes</span></div></div>
+      </div>
+      <p class="small">${sc === 1 ? 'Well played!' : 'Every game teaches something.'} Review the game to see each move explained, or try a lesson from the Learn tab.</p>
+      <p class="muted small">Against the ${esc(B.name.toLowerCase())}: ${rec.wins} win${rec.wins === 1 ? '' : 's'} in ${rec.games} game${rec.games === 1 ? '' : 's'}.</p>
+      ${suggest}
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button id="sumClose">Close</button><button id="sumReview">Review game</button><button id="sumAgain" class="primary">Play again</button></div>`;
+    openModal();
+    $('sumClose').onclick = closeModal;
+    $('sumReview').onclick = () => { closeModal(); openReview(record); };
+    $('sumAgain').onclick = () => { closeModal(); startPractice(record.level); };
+    if ($('sumNext')) $('sumNext').onclick = () => { closeModal(); startPractice(next); };
+    if ($('sumGrad')) $('sumGrad').onclick = () => {
+      closeModal();
+      if (!app.profile.adaptive.history.length) { app.profile.adaptive.botRating = P.MIN_RATING; app.profile.adaptive.userRating = P.MIN_RATING; }
+      app.profile.settings.level = 'adaptive'; save(true); syncSettingsForm(); startGame();
+    };
+  }
+
+  function startPractice(key) {
+    app.profile.settings.level = key;
+    save();
+    syncSettingsForm();
+    app.lesson = null;
+    startGame();
+  }
+
+  // ------------------------------------------------------------------ learn (lessons)
+  function md(text) {
+    return esc(text).split(/\n\n/).map((p) => '<p>' + p.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>') + '</p>').join('');
+  }
+
+  function renderLearn() {
+    if (app.lesson) return renderLesson();
+    const done = app.profile.learn.done;
+    const nDone = Learn.LESSONS.filter((l) => done[l.id]).length;
+    const fresh = !app.profile.games.length && !nDone;
+    let h = fresh ? `<div class="welcome"><b>Welcome!</b> New to chess? Start with the first lesson. Each one takes a minute or two and ends with a little exercise on the board. Already know how to play? Go to the Play tab.</div>` : '';
+    h += `<div class="box-title">Practice game</div>
+      <p class="small muted">Play a gentle bot that moves like a beginner. The coach explains every move you make: what was good and what could be better.</p>
+      <div class="buddies">${BUDDY_ORDER.map((k) => { const B = Learn.BUDDIES[k], r = buddyRecord(k); return `<button class="buddy" data-buddy="${k}"><b>${esc(B.name)}</b><span>≈${B.rating}${k === 'buddy50' ? ' · brand new' : ''}</span><span class="muted small">${r.games ? `${r.wins} win${r.wins === 1 ? '' : 's'} in ${r.games}` : 'not played yet'}</span></button>`; }).join('')}</div>
+      <div class="box-title">Lessons <span class="muted small">${nDone}/${Learn.LESSONS.length} done</span></div>
+      <div class="lessons">${Learn.LESSONS.map((l, i) => `<button class="lesson-row ${done[l.id] ? 'done' : ''}" data-lesson="${l.id}"><span class="ln">${done[l.id] ? '✓' : i + 1}</span><span>${esc(l.title)}</span></button>`).join('')}</div>`;
+    $('learnContent').innerHTML = h;
+    $('learnContent').querySelectorAll('[data-buddy]').forEach((b) => b.onclick = () => startPractice(b.dataset.buddy));
+    $('learnContent').querySelectorAll('[data-lesson]').forEach((b) => b.onclick = () => openLesson(b.dataset.lesson, 0));
+  }
+
+  function openLesson(id, step) {
+    app.lesson = { id, step, solved: false };
+    renderLesson();
+  }
+
+  function lessonStep() {
+    const les = Learn.LESSONS.find((l) => l.id === app.lesson.id);
+    return { les, st: les.steps[app.lesson.step], idx: Learn.LESSONS.indexOf(les) };
+  }
+
+  function setLessonBoard() {
+    const { st } = lessonStep();
+    if (!st.fen) return;
+    const pos = new C.Position(st.fen);
+    app.board.setOrientation(pos.side);
+    app.board.setPosition(pos, null);
+    app.board.setArrows([]);
+    app.board.setMarks({});
+    app.board.setInteractive(!app.lesson.solved, pos.side);
+  }
+
+  function renderLesson() {
+    const { les, st, idx } = lessonStep();
+    const n = les.steps.length, k = app.lesson.step;
+    const last = k === n - 1;
+    const canNext = !st.fen || app.lesson.solved;
+    const nextLes = Learn.LESSONS[idx + 1];
+    $('learnContent').innerHTML = `<div class="lesson">
+      <div class="row"><button id="lesBack">← All lessons</button><span class="muted small" style="margin-left:auto">Lesson ${idx + 1} · step ${k + 1} of ${n}</span></div>
+      <h3>${esc(les.title)}</h3>
+      ${st.text ? md(st.text) : ''}
+      ${st.task ? `<div class="task">${esc(st.task)}</div>` : ''}
+      <div id="lesFeedback" class="feedback"></div>
+      <div class="row wrap">
+        ${st.fen ? '<button id="lesHint">Hint</button><button id="lesReset">Start over</button>' : ''}
+        ${k > 0 ? '<button id="lesPrev">Back</button>' : ''}
+        <button id="lesNext" class="primary" ${canNext ? '' : 'disabled'}>${last ? (nextLes ? 'Next lesson →' : 'Finish') : 'Next →'}</button>
+      </div></div>`;
+    $('lesBack').onclick = () => { app.lesson = null; renderLearn(); restoreGameBoard(); };
+    if ($('lesPrev')) $('lesPrev').onclick = () => openLesson(les.id, k - 1);
+    if ($('lesHint')) $('lesHint').onclick = () => {
+      app.board.setMarks({ [st.hint]: 'good' });
+      $('lesFeedback').innerHTML = `<span class="muted">Hint: try the piece on ${esc(st.hint)} (highlighted).</span>`;
+      lessonBanner();
+    };
+    if ($('lesReset')) $('lesReset').onclick = () => { app.lesson.solved = false; renderLesson(); };
+    $('lesNext').onclick = () => {
+      if (!canNext) return;
+      if (!last) return openLesson(les.id, k + 1);
+      app.profile.learn.done[les.id] = Date.now();
+      save();
+      if (nextLes) openLesson(nextLes.id, 0); else { app.lesson = null; renderLearn(); restoreGameBoard(); }
+    };
+    if (st.fen) setLessonBoard(); else if (k === 0) { app.board.setOrientation(C.WHITE); app.board.setPosition(new C.Position(), null); app.board.setArrows([]); app.board.setMarks({}); app.board.setInteractive(false); }
+    if (app.lesson.solved && st.fen) $('lesFeedback').innerHTML = `<div class="ok">${md('✓ ' + (st.success || 'Correct!'))}</div>`;
+    lessonBanner();
+  }
+
+  /** The task and feedback, repeated just above the board (on a phone the lesson text is below it). */
+  function lessonBanner() {
+    const b = $('lessonBanner');
+    if (!app.lesson || app.tab !== 'learn') { b.classList.add('hidden'); return; }
+    const { st } = lessonStep();
+    if (!st.fen) { b.classList.add('hidden'); return; }
+    const fb = $('lesFeedback') ? $('lesFeedback').innerHTML : '';
+    b.innerHTML = `<div class="bt">${fb || '<b>' + esc(st.task || '') + '</b>'}</div>` + (app.lesson.solved ? '<button id="banNext" class="primary">Next →</button>' : '');
+    b.classList.remove('hidden');
+    if ($('banNext')) $('banNext').onclick = () => $('lesNext').click();
+  }
+
+  function lessonMove(uci) {
+    const L0 = app.lesson;
+    const { st } = lessonStep();
+    if (!st.fen || L0.solved) return;
+    const res = Learn.checkStep(st, uci);
+    const pos = new C.Position(st.fen);
+    pos.make(pos.uciToMove(uci));
+    app.board.setPosition(pos, [uci.slice(0, 2), uci.slice(2, 4)]);
+    app.board.setMarks({ [uci.slice(2, 4)]: res.ok ? 'good' : 'bad' });
+    app.board.setInteractive(false);
+    if (res.ok) {
+      L0.solved = true;
+      $('lesFeedback').innerHTML = `<div class="ok">${md('✓ ' + res.msg)}</div>`;
+      $('lesNext').disabled = false;
+      lessonBanner();
+    } else {
+      $('lesFeedback').innerHTML = `<div class="bad">✗ ${esc(res.msg)}</div>`;
+      lessonBanner();
+      setTimeout(() => { if (app.lesson === L0 && app.tab === 'learn' && !L0.solved) setLessonBoard(); }, 1600);
+    }
+  }
+
+  function restoreGameBoard() {
+    lessonBanner();
+    if (!app.game) return;
+    app.board.setOrientation(app.game.userColor);
+    app.board.setArrows([]);
+    app.board.setMarks({});
+    updateAll();
+    if (!app.game.over && app.pos.side === app.game.userColor && app.viewPly == null) userTurn();
+  }
+
   // ------------------------------------------------------------------ rendering
   function updateAll() {
     const g = app.game;
@@ -428,10 +656,11 @@
     const pos = showFen ? new C.Position(showFen) : app.pos;
     const plyShown = app.viewPly == null ? g.moves.length : app.viewPly;
     const last = plyShown > 0 ? [g.moves[plyShown - 1].slice(0, 2), g.moves[plyShown - 1].slice(2, 4)] : null;
-    if (app.tab !== 'drills' && app.tab !== 'review') app.board.setPosition(pos, last);
+    const boardBusy = app.tab === 'drills' || app.tab === 'review' || (app.tab === 'learn' && app.lesson);
+    if (!boardBusy) app.board.setPosition(pos, last);
     $('backToGame').classList.toggle('hidden', app.viewPly == null);
     updateMoveList();
-    if (!g.over) app.board.setInteractive(app.viewPly == null && app.pos.side === g.userColor && app.tab !== 'review' && app.tab !== 'drills', g.userColor);
+    if (!g.over && !boardBusy) app.board.setInteractive(app.viewPly == null && app.pos.side === g.userColor && app.tab !== 'review' && app.tab !== 'drills', g.userColor);
     $('btnUndo').disabled = g.over || !g.moves.length;
     $('btnResign').disabled = g.over;
     $('btnHint').disabled = g.over;
@@ -447,7 +676,7 @@
       for (const j of [i, i + 1]) {
         if (j >= g.sans.length) { h += '<div></div>'; continue; }
         const a = g.analysis[j];
-        const showCls = a && (app.profile.settings.liveCoach || g.over);
+        const showCls = a && (app.profile.settings.liveCoach || g.over || isBeginner());
         const ci = showCls ? Coach.CLASS_INFO[a.cls] : null;
         h += `<div class="mv ${j === cur ? 'cur' : ''}" data-ply="${j}"><span>${esc(g.sans[j])}</span>${ci && a.cls !== 'good' && a.cls !== 'excellent' ? `<span class="ic cls ${ci.css}">${ci.icon}</span>` : ''}</div>`;
       }
@@ -723,8 +952,10 @@
     document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('hidden', p.id !== 'tab-' + name));
     if (name === 'habits') renderHabits();
     if (name === 'drills') renderDrills();
+    if (name === 'learn') renderLearn();
+    lessonBanner();
     if (name === 'review' && prev !== 'review') openReview(null);
-    if ((name === 'play' || name === 'habits' || name === 'settings') && app.game && (prev === 'review' || prev === 'drills')) {
+    if (name !== 'learn' && name !== 'review' && name !== 'drills' && app.game && (prev === 'review' || prev === 'drills' || (prev === 'learn' && app.lesson))) {
       app.drill = null;
       app.board.setOrientation(app.game.userColor);
       app.board.setArrows([]);
@@ -736,6 +967,16 @@
 
   function openModal() { $('modal').classList.remove('hidden'); }
   function closeModal() { $('modal').classList.add('hidden'); }
+  // In-page replacement for confirm()/alert(), which some hosts (and the phone version's frame) block.
+  function ask(msg, cancel = true) {
+    return new Promise((res) => {
+      $('modalCard').innerHTML = `<p style="margin:0 0 16px;font-size:16px">${esc(msg)}</p><div class="row" style="justify-content:flex-end">${cancel ? '<button id="askNo">Cancel</button>' : ''}<button id="askYes" class="primary">OK</button></div>`;
+      const done = (v) => { closeModal(); res(v); };
+      if (cancel) $('askNo').onclick = () => done(false);
+      $('askYes').onclick = () => done(true);
+      openModal();
+    });
+  }
 
   function syncSettingsForm() {
     const s = app.profile.settings;
@@ -745,10 +986,16 @@
     $('setHabitAlerts').checked = s.habitAlerts;
     $('setShowEval').checked = s.showEval;
     $('dataWhere').textContent = ShockerStorage.where();
-    $('saveWhere').textContent = ShockerStorage.mode === 'server' ? '● saved locally' : '● saved in browser';
+    $('saveWhere').textContent = { server: '● saved locally', cloud: '● saved to account' }[ShockerStorage.mode] || '● saved in browser';
   }
 
   function download(name, text, type) {
+    if (window.self !== window.top) {
+      // embedded (phone version): downloads are blocked there, so copy instead
+      navigator.clipboard.writeText(text).then(() => ask(`Copied ${name} to the clipboard. Paste it into a note or file to keep it.`, false),
+        () => ask('Could not copy to the clipboard on this device.', false));
+      return;
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type }));
     a.download = name;
@@ -792,21 +1039,21 @@
       try {
         const data = JSON.parse(await f.text());
         if (!data || !Array.isArray(data.games)) throw new Error('Not a Shocker Chess profile');
-        if (!confirm(`Replace your current profile with this one (${data.games.length} games)?`)) return;
+        if (!(await ask(`Replace your current profile with this one (${data.games.length} games)?`))) return;
         app.profile = P.normalize(data);
         await save(true);
         location.reload();
-      } catch (err) { alert('Import failed: ' + err.message); }
+      } catch (err) { ask('Import failed: ' + err.message, false); }
     };
-    $('btnResetLevel').onclick = () => {
-      if (!confirm('Reset the adaptive bot back to ≈1500?')) return;
+    $('btnResetLevel').onclick = async () => {
+      if (!(await ask('Reset the adaptive bot back to ≈1500?'))) return;
       P.resetAdaptive(app.profile);
       save(true);
       if (app.game && !app.game.moves.length) { app.game.botRating = app.profile.adaptive.botRating; $('botSub').textContent = levelText(); }
-      alert('Adaptive level reset to ≈1500. It applies from your next game.');
+      ask('Adaptive level reset to ≈1500. It applies from your next game.', false);
     };
     $('btnReset').onclick = async () => {
-      if (!confirm('Erase all games, habits and drills? The bot will forget everything about you.')) return;
+      if (!(await ask('Erase all games, habits and drills? The bot will forget everything about you.'))) return;
       app.profile = P.emptyProfile();
       await save(true);
       location.reload();
@@ -825,6 +1072,8 @@
   async function init() {
     const stored = await ShockerStorage.load();
     app.profile = P.normalize(stored);
+    const fresh = !stored || (!app.profile.games.length && !Object.keys(app.profile.learn.done).length);
+    if (fresh && !stored) { app.profile.settings.level = 'buddy50'; app.profile.settings.color = 'white'; }
     refreshKnowledge();
     app.bot = new EngineClient();
     app.coach = new EngineClient();
@@ -833,6 +1082,7 @@
     syncSettingsForm();
     window.addEventListener('beforeunload', () => ShockerStorage.flush());
     await startGame();
+    if (fresh) showTab('learn');
     window.shocker = app; // handy for debugging / tests
   }
 

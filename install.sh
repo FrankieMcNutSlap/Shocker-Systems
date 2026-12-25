@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Shocker Chess installer for Linux and macOS.
+# Shocker Chess installer for Linux and macOS (on a Mac it runs install-mac.sh).
 # Installs into ~/.local/share/shocker-chess and adds a `shocker-chess` command to ~/.local/bin.
 # Needs only Python 3.8+ (no pip, no internet). Run with --uninstall to remove (your profile is kept).
 set -eu
@@ -7,6 +7,11 @@ set -eu
 APP_DIR="${SHOCKER_INSTALL_DIR:-$HOME/.local/share/shocker-chess}"
 BIN_DIR="${SHOCKER_BIN_DIR:-$HOME/.local/bin}"
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# On a Mac, install a proper "Shocker Chess.app" instead.
+if [ "$(uname -s)" = "Darwin" ] && [ -f "$SRC_DIR/install-mac.sh" ]; then
+  exec bash "$SRC_DIR/install-mac.sh" "$@"
+fi
 
 if [ "${1:-}" = "--uninstall" ]; then
   rm -rf "$APP_DIR" "$BIN_DIR/shocker-chess"

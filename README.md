@@ -1,12 +1,22 @@
 # ♞ Shocker Chess
 
-A chess bot you play on your own computer. It **learns your habits**, **uses them to beat you**, and **coaches the mistakes you make**.
+A chess bot you play on your own computer. It **learns your habits**, **uses them to beat you**, and **coaches the mistakes you make**. Complete beginners get a **Learn** section: short lessons and a gentle practice bot whose coach explains every move.
 
 Everything runs locally. There's no account, no internet connection and no dependencies beyond Python 3.8+ and a web browser.
 
 ## Install
 
-**macOS / Linux**
+**Mac** (the easiest way)
+
+Open the **Terminal** app, paste this line and press Return:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/FrankieMcNutSlap/Shocker-Systems/claude/chess-bot-learning-coach-uctkkb/install-mac.sh | bash
+```
+
+This puts **Shocker Chess** in your Applications folder and opens it. From then on, start it from Launchpad or Applications, or drag it onto the Dock. It opens in your web browser. If the Mac doesn't have Python yet, the installer opens Apple's free Command Line Tools installer. Click **Install**, wait until it finishes, then paste the line again. Remove it with `bash install-mac.sh --uninstall`.
+
+**Linux** (and Mac from a clone)
 
 ```sh
 git clone https://github.com/FrankieMcNutSlap/Shocker-Systems.git
@@ -15,7 +25,7 @@ cd Shocker-Systems
 shocker-chess
 ```
 
-This installs the `shocker-chess` command (into `~/.local/bin`). On Linux it also adds a menu entry, and on macOS a "Shocker Chess" app in `~/Applications`.
+On Linux this installs the `shocker-chess` command (into `~/.local/bin`) and adds a menu entry. On a Mac, `./install.sh` runs `install-mac.sh` and installs the app.
 
 **Windows** (PowerShell)
 
@@ -35,6 +45,43 @@ Then launch **Shocker Chess** from the Start menu or the desktop shortcut.
 The command starts a small local server on `127.0.0.1` and opens the game in your browser. Use `shocker-chess --help` for options (`--port`, `--data-dir`, `--no-browser`).
 
 **Uninstall:** `./install.sh --uninstall` (or `install.ps1 -Uninstall`). Your games stay in `~/.shocker-chess` until you delete that folder.
+
+**Phone** (iPhone and Android)
+
+`node tools/build-phone.js` builds a copy of the app that runs as a page hosted on your Claude account and saves your progress there, so you can open it on a phone and add it to the home screen. Everything, the engine included, runs on the phone itself.
+
+## Learn (for beginners)
+
+The **Learn** tab is for people who have never played. A brand-new profile opens on it.
+
+- **14 short lessons**, each ending with an exercise on the board:
+  1. The goal of chess
+  2. The pawn
+  3. The rook
+  4. The bishop
+  5. The queen
+  6. The knight
+  7. The king
+  8. Piece values and free pieces
+  9. Check
+  10. Checkmate
+  11. Castling
+  12. How to start a game
+  13. Look before you move
+  14. The fork
+
+  Wrong answers get an explanation, and a strip above the board repeats the task and feedback so they stay visible on a phone.
+- **Practice games** against three gentle bots:
+
+  | Bot | Rating | Measured |
+  |---|---|---|
+  | Beginner buddy | ≈50 | ≈45 |
+  | Learning buddy | ≈250 | ≈265 |
+  | Improving buddy | ≈400 | ≈400 |
+
+  The beginner buddy moves like someone in their first games: mostly at random, usually grabbing a free piece and often missing threats. The improving buddy is the engine's weakest calibrated setting. Each buddy plays differently every game. All three were measured with `tools/buddy-cal.js` on the same Stockfish-anchored scale as the main levels. This low end of the scale is extrapolated through bot-vs-bot matches, so treat the numbers as rough.
+- **A coach that explains every move in plain words**, whether it's good or bad. For example: "You brought your knight out from its starting square", "You captured a rook (worth 5 points) and your bishop is safe", "This leaves your queen on d5 unprotected - they can take it. A better move was Nf3, saving your bishop." After the bot moves, the coach points out what matters: you're in check, a piece of yours is under attack, their piece is unprotected, or you have checkmate in one. Tap a note to see the better move on the board, or use Takeback to try again.
+- After three wins against a buddy it suggests the next one. After the improving buddy, it moves you to the main adaptive bot, starting at about 600 instead of 1500.
 
 ## How it learns you and shuts you down
 

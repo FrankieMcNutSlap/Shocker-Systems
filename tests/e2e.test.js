@@ -21,14 +21,28 @@ const check = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(`http://localhost:${port}/`);
   await page.waitForFunction(() => window.shocker && window.shocker.game);
+  // a fresh profile opens on Learn with the beginner buddy
+  check(await page.isVisible('#tab-learn'), 'fresh profile opens the Learn tab');
+  check((await page.evaluate(() => window.shocker.game.level)) === 'buddy50', 'fresh profile plays the beginner buddy');
+  await page.click('[data-lesson="pawn"]');
+  await page.click('.sq[data-sq="e2"]'); await page.click('.sq[data-sq="e4"]');
+  await page.waitForFunction(() => document.querySelector('#lesFeedback .ok'));
+  check(await page.isEnabled('#lesNext'), 'lesson exercise accepted and Next enabled');
+  check(await page.isVisible('#lessonBanner'), 'lesson task shown above the board');
+  await page.click('#lesBack');
+  await page.click('[data-buddy="buddy50"]');
+  await page.waitForFunction(() => window.shocker.game.level === 'buddy50' && window.shocker.game.userColor === 0);
+  await page.click('.sq[data-sq="g1"]'); await page.click('.sq[data-sq="f3"]');
+  await page.waitForFunction(() => window.shocker.game.moves.length >= 2 && document.querySelector('#coachFeed .coach-msg.beginner'), null, { timeout: 20000 });
+  check(/knight out/.test(await page.textContent('#coachFeed')), 'beginner coach explains the move in plain words');
   // make the test fast: choose white, strong level
   await page.evaluate(() => { const s = window.shocker.profile.settings; s.color = 'white'; s.level = 'adaptive'; });
   await page.click('#btnNew');
   await page.click('#ngColor button[data-v="white"]');
   await page.selectOption('#ngLevel', 'adaptive');
-  check((await page.textContent('#botSub')).includes('1500'), 'adaptive bot starts at ≈1500');
   await page.click('#ngStart');
-  await page.waitForFunction(() => window.shocker.game && window.shocker.game.userColor === 0 && window.shocker.game.moves.length === 0);
+  await page.waitForFunction(() => window.shocker.game && window.shocker.game.level === 'adaptive' && window.shocker.game.userColor === 0 && window.shocker.game.moves.length === 0);
+  check((await page.textContent('#botSub')).includes('1500'), 'adaptive bot starts at ≈1500');
 
   const clickMove = async (from, to) => {
     await page.click(`.sq[data-sq="${from}"]`);
@@ -68,8 +82,8 @@ const check = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if
   check(true, 'hint arrow shown');
 
   // resign
-  page.once('dialog', (d) => d.accept());
   await page.click('#btnResign');
+  await page.click('#askYes'); // in-page confirmation
   await page.waitForSelector('#sumReview', { timeout: 30000 });
   await page.screenshot({ path: path.join(SHOTS, '2-summary.png') });
   const sum = await page.textContent('#modalCard');

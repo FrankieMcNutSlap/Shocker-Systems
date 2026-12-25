@@ -147,6 +147,22 @@ def find_port(host: str, preferred: int) -> int:
         return s.getsockname()[1]
 
 
+def already_running(host: str, port: int, data_dir: Path):
+    """URL of a Shocker Chess server already serving this profile on `port`, else None."""
+    import urllib.request
+    url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}/"
+    try:
+        with urllib.request.urlopen(url + "api/health", timeout=0.5) as r:
+            info = json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+    try:
+        same = Path(info.get("data", "")).resolve() == ProfileStore(data_dir).path.resolve()
+    except Exception:
+        same = False
+    return url if same else None
+
+
 def make_server(host: str, port: int, data_dir: Path) -> ThreadingHTTPServer:
     store = ProfileStore(data_dir)
     handler = type("ShockerHandler", (Handler,), {"store": store})
@@ -163,6 +179,13 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     data_dir = args.data_dir or default_data_dir()
+    running = already_running(args.host, args.port, data_dir)
+    if running:
+        # a second launch (e.g. clicking the app icon again): just open the copy that is already running
+        print(f"Shocker Chess is already running at {running}")
+        if not args.no_browser:
+            webbrowser.open(running)
+        return 0
     port = find_port(args.host, args.port)
     httpd = make_server(args.host, port, data_dir)
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{port}/"
