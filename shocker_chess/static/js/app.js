@@ -594,7 +594,7 @@
     };
     if ($('lesReset')) $('lesReset').onclick = () => { app.lesson.solved = false; renderLesson(); };
     $('lesNext').onclick = () => {
-      if (!canNext) return;
+      if (st.fen && !app.lesson.solved) return; // read live: the step may have been solved since it was drawn
       if (!last) return openLesson(les.id, k + 1);
       app.profile.learn.done[les.id] = Date.now();
       save();

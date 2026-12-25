@@ -29,6 +29,18 @@ const check = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if
   await page.waitForFunction(() => document.querySelector('#lesFeedback .ok'));
   check(await page.isEnabled('#lesNext'), 'lesson exercise accepted and Next enabled');
   check(await page.isVisible('#lessonBanner'), 'lesson task shown above the board');
+  await page.click('#lesNext');
+  check((await page.textContent('.lesson .muted.small')).includes('step 2 of 3'), 'Next goes to the next step');
+  await page.click('.sq[data-sq="d4"]'); await page.click('.sq[data-sq="e5"]');
+  await page.waitForFunction(() => document.querySelector('#lesFeedback .ok'));
+  await page.click('#banNext'); // the Next button above the board
+  check((await page.textContent('.lesson .muted.small')).includes('step 3 of 3'), 'Next above the board works');
+  await page.click('.sq[data-sq="b7"]'); await page.click('.sq[data-sq="b8"]');
+  await page.click('button[title="Queen"]');
+  await page.waitForFunction(() => document.querySelector('#lesFeedback .ok'));
+  await page.click('#lesNext');
+  check((await page.textContent('.lesson h3')) === 'The rook', 'Next lesson opens the next lesson');
+  check(await page.evaluate(() => !!window.shocker.profile.learn.done.pawn), 'finished lesson is marked done');
   await page.click('#lesBack');
   await page.click('[data-buddy="buddy50"]');
   await page.waitForFunction(() => window.shocker.game.level === 'buddy50' && window.shocker.game.userColor === 0);
